@@ -19,4 +19,5 @@ No external route is enabled. Reach it with a port-forward:
 
 Health:      GET /healthz  (scheduler: /healthz/scheduler, database: /readyz)
 Metrics:     port {{ .Values.service.opsPort }} /metrics with "Authorization: Bearer <PULSE_METRICS_TOKEN>"
+Data:        kept on the volume, copied to the database every {{ default "300" .Values.config.PULSE_DB_SYNC_SECONDS }}s (Settings → Database shows the status).
 Sign-in:     {{ default "ldap" .Values.config.PULSE_AUTH_MODE }}. Fill the empty values of the Secret before first use.

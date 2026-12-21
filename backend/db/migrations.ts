@@ -162,6 +162,20 @@ CREATE TABLE app_settings (
 );
 `,
   },
+  {
+    id: '005_user_activity',
+    sql: `
+CREATE TABLE user_activity (
+  id TEXT PRIMARY KEY, at BIGINT NOT NULL, ended_at BIGINT,
+  username TEXT NOT NULL, role TEXT, session_id TEXT,
+  page TEXT NOT NULL, target_kind TEXT, target TEXT
+);
+CREATE INDEX ix_activity_time ON user_activity (at);
+CREATE INDEX ix_activity_user ON user_activity (username, at);
+CREATE INDEX ix_activity_open ON user_activity (session_id, ended_at);
+CREATE INDEX ix_events_type ON incident_events (type, at);
+`,
+  },
 ];
 
 /**

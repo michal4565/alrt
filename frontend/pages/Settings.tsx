@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Download, FileUp, History, KeyRound, Mail, Pencil, Play, Plus, RotateCcw, ScrollText, Server, Trash2, Upload, Users } from 'lucide-react';
+import { Database, Download, FileUp, History, KeyRound, Mail, Pencil, Play, Plus, RotateCcw, ScrollText, Server, Trash2, Upload, Users } from 'lucide-react';
 import { ApiError, canAdmin, canOperate, errorText, post, usePoll, type Issue, type Me } from '../services/api';
 import { localStamp } from '../format';
 import type { Entity, HistoryItem, Job, Meta } from '../types';
@@ -8,9 +8,10 @@ import { useEntityWriter } from './Alerting';
 import { HistoryTable } from './Monitors';
 
 import { UsersAccess, MailDelivery } from './Access';
+import { DatabaseStatus } from './Records';
 
 type Json = Record<string, unknown>;
-type Tab = 'users' | 'delivery' | 'owners' | 'auth' | 'hosts' | 'notifications' | 'transfer' | 'history' | 'audit';
+type Tab = 'users' | 'delivery' | 'owners' | 'auth' | 'hosts' | 'notifications' | 'database' | 'transfer' | 'history' | 'audit';
 
 export function Settings({ me, tab }: { me: Me | null; tab?: string }) {
   const tabs: { id: Tab; label: React.ReactNode; show: boolean }[] = [
@@ -20,6 +21,7 @@ export function Settings({ me, tab }: { me: Me | null; tab?: string }) {
     { id: 'auth', label: <><KeyRound size={15} /> Authentication</>, show: true },
     { id: 'hosts', label: <><Server size={15} /> Allowed hosts</>, show: true },
     { id: 'notifications', label: <><Mail size={15} /> Email delivery</>, show: true },
+    { id: 'database', label: <><Database size={15} /> Database</>, show: canAdmin(me) },
     { id: 'transfer', label: <><FileUp size={15} /> Import and export</>, show: canAdmin(me) },
     { id: 'history', label: <><History size={15} /> Change history</>, show: true },
     { id: 'audit', label: <><ScrollText size={15} /> Audit log</>, show: canAdmin(me) },
@@ -36,6 +38,7 @@ export function Settings({ me, tab }: { me: Me | null; tab?: string }) {
       {current === 'auth' && <AuthProfiles me={me} />}
       {current === 'hosts' && <Hosts me={me} />}
       {current === 'notifications' && <Notifications me={me} />}
+      {current === 'database' && <DatabaseStatus />}
       {current === 'transfer' && <Transfer />}
       {current === 'history' && <ConfigHistory />}
       {current === 'audit' && <Audit />}

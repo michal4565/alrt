@@ -1,5 +1,6 @@
 import { applicationEnv } from './environment.js';
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Mode } from './catalog.js';
 import { resolveSecret } from './secrets.js';
 import { resolveTimeZone } from '../util/time.js';
@@ -73,8 +74,16 @@ export interface Settings {
   dbUrl?: string;
   /** PostgreSQL server details beyond the connection address. */
   database: DatabaseSettings;
-  /** Embedded PostgreSQL data directory, used in local mode when PULSE_DB_URL is not set. */
+  /**
+   * Local store: an embedded PostgreSQL kept in this folder (data/pgdata on a laptop, the mounted
+   * volume in OpenShift). Pulse always works from it, so it keeps running when the database is down.
+   */
   embeddedDbDir: string;
+  /**
+   * Copying to the PostgreSQL server (PULSE_DATABASE). When on, changes are pushed in the
+   * background every intervalMs over a short-lived connection; nothing is lost while it is down.
+   */
+  sync: { enabled: boolean; intervalMs: number; restoreWaitMs: number };
   /** Optional platform-level host allowlist; the allowlist edited in the UI can only narrow it. */
   hostCeiling: string[];
   secretsDir?: string;
@@ -178,6 +187,14 @@ export function databaseUrl(env: NodeJS.ProcessEnv): string | undefined {
   return `postgres://${user}@${host}:${port}/${encodeURIComponent(env.POSTGRES_DATABASE || 'postgres')}`;
 }
 
+/** PULSE_DATABASE: on / off (also true/false, yes/no, 1/0). Undefined when not set or not understood. */
+export function databaseSwitch(v: string | undefined): boolean | undefined {
+  const s = (v ?? '').trim().toLowerCase();
+  if (/^(on|true|yes|1|enabled?)$/.test(s)) return true;
+  if (/^(off|false|no|0|disabled?)$/.test(s)) return false;
+  return undefined;
+}
+
 const list = (v?: string) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : []);
 const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
 const bool = (v: string | undefined, d: boolean) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
@@ -236,7 +253,12 @@ export function loadSettings(input: NodeJS.ProcessEnv): Settings {
       sslCheckIdentity: bool(env.POSTGRES_SSL_CHECK_IDENTITY, true),
       sslVerify: (env.POSTGRES_SSL_VERIFY || 'auto').trim(),
     },
-    embeddedDbDir: env.PULSE_EMBEDDED_DB_DIR ?? 'data/pgdata',
+    embeddedDbDir: env.PULSE_EMBEDDED_DB_DIR ?? join(env.PULSE_DATA_DIR ?? (local ? 'data' : '/var/lib/orion-pulse'), 'pgdata'),
+    sync: {
+      enabled: databaseSwitch(env.PULSE_DATABASE) ?? !!databaseUrl(env),
+      intervalMs: int(env.PULSE_DB_SYNC_SECONDS, 300) * 1000,
+      restoreWaitMs: int(env.PULSE_DB_RESTORE_WAIT_SECONDS, local ? 10 : 120) * 1000,
+    },
     hostCeiling: list(env.PULSE_HOST_ALLOWLIST),
     secretsDir: env.PULSE_SECRETS_DIR || undefined,
     auth: {
@@ -335,9 +357,13 @@ export function validateSettings(s: Settings, env: NodeJS.ProcessEnv): void {
     if (s.auth.mode === 'proxy' && !env.PULSE_PROXY_SECRET && !env.PULSE_PROXY_SECRET_FILE) errs.push('PULSE_PROXY_SECRET is required for proxy authentication');
     if (s.auth.mode === 'oidc' && (!s.auth.oidcIssuer || !s.auth.oidcAudience || !s.auth.oidcJwksUrl)) errs.push('PULSE_OIDC_ISSUER, PULSE_OIDC_AUDIENCE and PULSE_OIDC_JWKS_URL are required for oidc authentication');
     if (!s.auth.viewerGroups.length && !s.auth.operatorGroups.length && !s.auth.adminGroups.length && !s.auth.ldap.adminUsers.length && !(s.auth.mode === 'ldap' && s.auth.ldap.defaultRole)) errs.push('at least one of PULSE_ROLE_VIEWER_GROUPS / PULSE_ROLE_OPERATOR_GROUPS / PULSE_ROLE_ADMIN_GROUPS is required');
-    if (!s.dbUrl) errs.push('a PostgreSQL server is required in production: set POSTGRES_HOSTNAME, POSTGRES_DATABASE and POSTGRES_USER (or PULSE_DB_URL)');
+    if (!s.dbUrl && databaseSwitch(env.PULSE_DATABASE) !== false)
+      errs.push('a PostgreSQL server is required in production: set POSTGRES_HOSTNAME, POSTGRES_DATABASE and POSTGRES_USER (or set PULSE_DATABASE=off to keep data on the volume only)');
     if (s.mail.transports.includes('capture')) errs.push('the capture mail transport is for local demo only');
   }
+  if (env.PULSE_DATABASE !== undefined && env.PULSE_DATABASE !== '' && databaseSwitch(env.PULSE_DATABASE) === undefined) errs.push('PULSE_DATABASE must be on or off');
+  if (s.sync.enabled && !s.dbUrl) errs.push('PULSE_DATABASE=on needs POSTGRES_HOSTNAME, POSTGRES_DATABASE and POSTGRES_USER (or PULSE_DB_URL)');
+  if (s.sync.intervalMs < 60_000 || s.sync.intervalMs > 3_600_000) errs.push('PULSE_DB_SYNC_SECONDS must be between 60 and 3600');
   if (!['local', 'ldap', 'proxy', 'oidc'].includes(s.auth.mode)) errs.push('invalid PULSE_AUTH_MODE (local, ldap, proxy or oidc)');
   if (s.mode === 'local' && s.auth.mode === 'ldap' && !s.auth.ldap.mockUsers.length) for (const m of ldapProblems(s.auth.ldap, env, s.secretsDir)) errs.push(`LDAP sign-in needs ${m}`);
   if (s.mail.apiUrl && !/^https?:\/\//i.test(s.mail.apiUrl)) errs.push('PULSE_MAIL_API_URL must start with http:// or https://');

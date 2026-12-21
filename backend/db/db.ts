@@ -204,22 +204,21 @@ export async function openPostgres(url: string, opts: PostgresOptions = {}): Pro
     ssl: tls.ssl,
   });
   pool.on('error', () => undefined); // idle client errors surface through readiness
-  if (d.schema) {
-    // Create the schema if the account may; otherwise it must already exist (made by the DBA).
-    const c = await pool.connect();
-    try {
-      if (d.setRole) await c.query(`SET ROLE ${ident(d.setRole)}`);
-      await c.query(`CREATE SCHEMA IF NOT EXISTS ${ident(d.schema)}`).catch(() => undefined);
-    } finally {
-      c.release(true);
-    }
-  }
   if (d.schema || d.setRole) {
     // Every new connection switches role and schema before it serves a query (queries queue behind this).
     const setup = [d.setRole ? `SET ROLE ${ident(d.setRole)}` : '', d.schema ? `SET search_path TO ${ident(d.schema)}` : ''].filter(Boolean).join('; ');
     pool.on('connect', (client) => {
       client.query(setup).catch(() => undefined);
     });
+  }
+  if (d.schema) {
+    // Create the schema if the account may; otherwise it must already exist (made by the DBA).
+    const c = await pool.connect();
+    try {
+      await c.query(`CREATE SCHEMA IF NOT EXISTS ${ident(d.schema)}`).catch(() => undefined);
+    } finally {
+      c.release();
+    }
   }
   const make = (q: PgQueryable): Db => {
     const self: Db = {

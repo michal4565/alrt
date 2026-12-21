@@ -106,7 +106,8 @@ describe('settings', () => {
   });
   it('requires PostgreSQL and a real transport in production', () => {
     const ok = { PULSE_MODE: 'production', PULSE_AUTH_MODE: 'proxy', PULSE_PROXY_SECRET: 's', PULSE_ROLE_VIEWER_GROUPS: 'v', PULSE_PUBLIC_URL: 'https://p' };
-    expect(() => loadSettings(ok)).toThrow(/PULSE_DB_URL/);
+    expect(() => loadSettings(ok)).toThrow(/PostgreSQL server is required in production.*PULSE_DATABASE=off/s);
+    expect(loadSettings({ ...ok, PULSE_DATABASE: 'off' }).sync.enabled).toBe(false); // volume only, by explicit choice
     expect(() => loadSettings({ ...ok, PULSE_DB_URL: 'postgres://x', PULSE_MAIL_TRANSPORTS: 'capture' })).toThrow(/local demo only/);
     expect(loadSettings({ ...ok, PULSE_DB_URL: 'postgres://x' }).demoControls).toBe(false);
   });

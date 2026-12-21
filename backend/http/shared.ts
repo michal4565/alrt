@@ -16,6 +16,7 @@ import type { MailSettings } from '../notify/mailSettings.js';
 import type { UserStore } from '../auth/users.js';
 import type { Directory } from '../auth/ldap.js';
 import type { ConfigApi } from '../controllers/management.js';
+import type { DatabaseSync } from '../db/sync.js';
 export interface ApiContext {
   settings: Settings;
   env: NodeJS.ProcessEnv;
@@ -34,6 +35,7 @@ export interface ApiContext {
   mail: { settings: MailSettings; apply: () => Promise<string[]> };
   users: UserStore;
   directory: Directory;
+  sync?: DatabaseSync;
 }
 
 declare module 'express-serve-static-core' {

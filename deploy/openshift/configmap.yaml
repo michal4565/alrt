@@ -35,6 +35,10 @@ data:
   NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
   NOTIFICATION_GREETING: Hello
 
+  # data: kept on the volume (/var/lib/orion-pulse) and copied to the database every PULSE_DB_SYNC_SECONDS
+  PULSE_DATABASE: "on"                       # "off" keeps data on the volume only
+  PULSE_DB_SYNC_SECONDS: "300"               # 60 to 3600
+
   # database (host, port, user and password are in the Secret)
   POSTGRES_DATABASE: orion_dev_metadata
   POSTGRES_SCHEMA: orion_pulse               # Pulse's own schema; never share another application's schema

@@ -1,8 +1,8 @@
 nameOverride: ""
 fullnameOverride: ""
 
-# One pod runs the checks at a time (database lease); the other takes over if it stops.
-replicaCount: 2
+# One pod: it owns the volume with its local store and copies to the database in the background.
+replicaCount: 1
 
 image:
   repository: image-registry.openshift-image-registry.svc:5000/orion/orion-pulse
@@ -57,6 +57,17 @@ ingress:
           pathType: Prefix
   tls: []
 
+# Local store. Pulse works from it and copies to the database every PULSE_DB_SYNC_SECONDS,
+# so it keeps running while the database is down. Without a volume (enabled: false) the store
+# is lost when the pod restarts and is rebuilt from the database.
+persistence:
+  enabled: true
+  existingClaim: ""
+  storageClass: ""
+  accessMode: ReadWriteOnce
+  size: 5Gi
+  keep: true          # keep the volume when the release is uninstalled
+
 resources:
   requests:
     cpu: 250m
@@ -91,6 +102,9 @@ config:
   NOTIFICATION_MAIL_PATH: /send-mail/v3
   NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
   NOTIFICATION_GREETING: Hello
+
+  PULSE_DATABASE: "on"
+  PULSE_DB_SYNC_SECONDS: "300"
 
   POSTGRES_DATABASE: orion_dev_metadata
   POSTGRES_SCHEMA: orion_pulse

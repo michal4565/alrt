@@ -5,6 +5,8 @@ import { usePoll } from '../services/api';
 import { dur, pct, localStamp } from '../format';
 import type { Report, ReportMonitor } from '../types';
 import { Alert, Card, DailyChart, Empty, Imp, Kpi, PageHeader, Segmented, Skeleton, go } from '../components';
+import type { Me } from '../services/api';
+import { DatabaseReports } from './Records';
 
 const IMP = ['critical', 'high', 'medium', 'low', 'unassigned'];
 
@@ -30,7 +32,7 @@ function download(name: string, text: string) {
 
 type SortKey = 'availability' | 'incidents' | 'downtimeMs' | 'p95Ms' | 'service';
 
-export function Reports() {
+export function Reports({ me }: { me: Me | null }) {
   const [days, setDays] = useState('7');
   const [scope, setScope] = useState('all');
   const [sort, setSort] = useState<SortKey>('availability');
@@ -261,6 +263,8 @@ export function Reports() {
           )}
         </Card>
       </div>
+
+      <DatabaseReports me={me} />
     </div>
   );
 }

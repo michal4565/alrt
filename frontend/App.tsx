@@ -3,7 +3,7 @@ import { api, post, session, usePoll, type Me } from './services/api';
 import { SignIn } from './pages/SignIn';
 import type { SessionInfo } from './types';
 import type { Summary } from './types';
-import { TipLayer, ToastProvider, useRoute } from './components';
+import { TipLayer, ToastProvider, useActivity, useRoute } from './components';
 import { Overview } from './pages/Overview';
 import { MonitorDetail, MonitorList } from './pages/Monitors';
 import { MonitorEditor } from './pages/MonitorForm';
@@ -63,6 +63,7 @@ function Console({ signOut }: { signOut?: () => void }) {
   const me = usePoll<Me>('/me', 60_000).data;
   const { data: summary, reload, error } = usePoll<Summary>('/summary', 10_000);
   const section = route[0] ?? '';
+  useActivity(route, !!me);
 
   useEffect(() => {
     const open = summary?.activeIncidents.length ?? 0;
@@ -94,7 +95,7 @@ function Console({ signOut }: { signOut?: () => void }) {
     page = <IncidentList />;
     crumbs.push('Incidents');
   } else if (section === 'reports') {
-    page = <Reports />;
+    page = <Reports me={me} />;
     crumbs.push('Reports');
   } else if (section === 'alerting') {
     page = <Alerting me={me} tab={route[1]} />;

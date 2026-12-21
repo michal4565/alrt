@@ -5,6 +5,7 @@ import { ConfigStore, type ApplyResult, type ConfigOp } from './config/store.js'
 import type { Settings } from './config/settings.js';
 import type { Db } from './db/db.js';
 import { migrate } from './db/migrations.js';
+import type { DatabaseSync } from './db/sync.js';
 import { refreshGauges } from './controllers/operations.js';
 import { createApp } from './routes/app.js';
 import { IncidentService } from './engine/incidents.js';
@@ -40,6 +41,8 @@ export interface PulseOptions {
   ca?: string[];
   instanceId?: string;
   uiDir?: string;
+  /** Background copy to the PostgreSQL server (absent in tests and when PULSE_DATABASE is off). */
+  sync?: DatabaseSync;
 }
 
 /** Wires the separately testable components: probe, incident engine, worker, scheduler, API. */
@@ -189,6 +192,7 @@ export async function createPulse(o: PulseOptions) {
     users,
     directory,
     config: { store, apply: applyConfig, import: importConfig },
+    sync: o.sync,
   });
   return {
     app,
@@ -210,6 +214,15 @@ export async function createPulse(o: PulseOptions) {
     importConfig,
     get catalog() {
       return catalog;
+    },
+    /** Reloads settings from the store (after it was restored from the database). */
+    async reload() {
+      const next = await store.build();
+      catalog = next;
+      incidents.setCatalog(next);
+      scheduler.setCatalog(next);
+      await applyMail();
+      log.success('configuration reloaded', { revision: next.revisionId, checks: next.checks.length });
     },
     setCatalog(c: RuntimeCatalog) {
       catalog = c;

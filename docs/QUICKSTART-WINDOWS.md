@@ -109,8 +109,10 @@ Create a `.env` file in the repository folder; it is ignored by git. `.env.examp
 |---|---|---|
 | `PULSE_PORT` | 3626 | Dashboard and API port |
 | `PULSE_MOCK_PORT` | 3627 | Mock API port. If you change it, change the URLs in `backend/mock/local.env` too |
-| `PULSE_EMBEDDED_DB_DIR` | data/pgdata | Folder of the embedded PostgreSQL database |
-| `POSTGRES_HOSTNAME` (with `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA`) | not set | Use a PostgreSQL server instead of the embedded database |
+| `PULSE_DATA_DIR` | data | Folder of the local store (`data/pgdata`). Ignored by git and Docker; delete it to start again |
+| `POSTGRES_HOSTNAME` (with `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA`) | not set | Also copy the data to a PostgreSQL server |
+| `PULSE_DATABASE` | on when `POSTGRES_HOSTNAME` is set | `off` keeps everything on this laptop even when the `POSTGRES_*` settings are present |
+| `PULSE_DB_SYNC_SECONDS` | 300 | How often changes are copied to the database (60 to 3600) |
 | `PULSE_LOCAL_ROLE` | admin | reader, editor or admin |
 | `PULSE_DEMO_CONTROLS` | true | Hides the Demo page when set to `false` |
 | `PULSE_LOG_LEVEL` | info | `debug`, `info`, `warn` or `error` |

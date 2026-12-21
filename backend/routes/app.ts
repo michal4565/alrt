@@ -11,6 +11,7 @@ import { registerMonitoring } from './monitoring.js';
 import { registerDemo } from './demo.js';
 import { registerManagement } from './management.js';
 import { registerAccess } from './access.js';
+import { registerRecords } from './records.js';
 import { registerLive } from './live.js';
 import { registerSignIn } from './session.js';
 import { registerHealth } from './operations.js';
@@ -71,6 +72,7 @@ export function createApp(ctx: ApiContext): express.Express {
   if (settings.mode === 'local' && settings.demoControls && ctx.mock) registerDemo(api, ctx, need);
   registerManagement(api, ctx, need);
   registerAccess(api, ctx, need);
+  registerRecords(api, ctx, need);
   registerLive(api, ctx, need, new UsageService({ db, settings, env: ctx.env, catalog: ctx.catalog, now: () => clock.now(), ca: ctx.probe.ca }), checkViews);
 
   api.use((_req, _res, next) => next(new HttpError(404, 'not found')));

@@ -185,9 +185,11 @@ export class UserStore {
 
   async end(id: string, reason: string, now: number): Promise<void> {
     await this.db.run('UPDATE sessions SET ended_at = ?, end_reason = ? WHERE id = ? AND ended_at IS NULL', [now, reason, id]);
+    await this.db.run('UPDATE user_activity SET ended_at = LEAST(?, at + 1800000) WHERE session_id = ? AND ended_at IS NULL', [now, id]);
   }
 
   async endAll(userId: string, reason: string, now: number): Promise<number> {
+    await this.db.run('UPDATE user_activity SET ended_at = LEAST(?, at + 1800000) WHERE ended_at IS NULL AND session_id IN (SELECT id FROM sessions WHERE user_id = ? AND ended_at IS NULL)', [now, userId]);
     return this.db.run('UPDATE sessions SET ended_at = ?, end_reason = ? WHERE user_id = ? AND ended_at IS NULL', [now, reason, userId]);
   }
 

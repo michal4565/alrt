@@ -1634,3 +1634,12 @@ pre.mail {
 .hint-i:focus-visible { box-shadow: 0 0 0 2px var(--focus, var(--accent)); }
 [data-tip]:not(button):not(a):not(.hint-i) { cursor: help; }
 th[data-tip] { text-decoration: underline dotted var(--border-strong); text-underline-offset: 3px; }
+
+/* Records report picker: its own row under the card header */
+.records-pick {
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+}
+.records-pick .segmented button,
+.records .card-head .segmented button { white-space: nowrap; }

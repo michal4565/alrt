@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: orion-pulse-data
+  labels:
+    app.kubernetes.io/name: orion-pulse
+spec:
+  # Pulse's local store: it works from here and copies to the database in the background,
+  # so it keeps running (and loses nothing) while the database is down.
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  # storageClassName: <your storage class>

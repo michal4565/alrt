@@ -27,7 +27,7 @@ describe('PostgreSQL dialect', () => {
   });
 
   it('migrates idempotently', async () => {
-    expect(await migrate(db, 1)).toEqual(['001_initial', '002_managed_config', '003_diagnostics', '004_access_and_settings']);
+    expect(await migrate(db, 1)).toEqual(['001_initial', '002_managed_config', '003_diagnostics', '004_access_and_settings', '005_user_activity']);
     expect(await migrate(db, 2)).toEqual([]);
   });
 

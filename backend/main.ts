@@ -7,6 +7,8 @@ import { initialCatalog } from './config/bootstrap.js';
 import { resolveSecret } from './config/secrets.js';
 import { buildEnv, loadSettings, SettingsError } from './config/settings.js';
 import { openEmbeddedPostgres, openPostgres } from './db/db.js';
+import { migrate } from './db/migrations.js';
+import { DatabaseSync, describeTarget } from './db/sync.js';
 import { createOpsApp } from './routes/app.js';
 import { MockServer } from './mock/mockServer.js';
 import { createPulse } from './pulse.js';
@@ -26,20 +28,40 @@ async function main(): Promise<void> {
   const seed = () => initialCatalog(settings);
 
   const ca = settings.caFile ? [readFileSync(settings.caFile, 'utf8')] : undefined;
-  const db = settings.dbUrl
-    ? await openPostgres(settings.dbUrl, {
-        password: resolveSecret('PULSE_DB_PASSWORD', env, settings.secretsDir),
-        database: settings.database,
-        ca: ca?.join('\n'),
-        onTls: (tls) => {
-          if (tls.verified === false)
-            log.warn('PostgreSQL: TLS is on but the server certificate is NOT checked', {
-              reason: tls.reason,
-              fix: 'set POSTGRES_SSL_CA_FILE to the CA that signed the database certificate',
-            });
-        },
-      })
-    : await openEmbeddedPostgres(settings.embeddedDbDir);
+  // Pulse always works from its local store; the database server only receives copies (see db/sync.ts).
+  const db = await openEmbeddedPostgres(settings.embeddedDbDir);
+  await migrate(db);
+  let tlsWarned = false;
+  const dbUrl = settings.dbUrl;
+  const sync = new DatabaseSync({
+    local: db,
+    connect: dbUrl
+      ? () =>
+          openPostgres(dbUrl, {
+            max: 1,
+            password: resolveSecret('PULSE_DB_PASSWORD', env, settings.secretsDir),
+            database: settings.database,
+            ca: ca?.join('\n'),
+            onTls: (tls) => {
+              if (tls.verified === false && !tlsWarned) {
+                tlsWarned = true;
+                log.warn('PostgreSQL: TLS is on but the server certificate is NOT checked', {
+                  reason: tls.reason,
+                  fix: 'set POSTGRES_SSL_CA_FILE to the CA that signed the database certificate',
+                });
+              }
+            },
+          })
+      : undefined,
+    enabled: settings.sync.enabled,
+    target: dbUrl ? describeTarget(dbUrl, settings.database.schema) : '',
+    intervalMs: settings.sync.intervalMs,
+    restoreWaitMs: settings.sync.restoreWaitMs,
+    historyDays: settings.retention.historyDays,
+    log,
+    now: () => systemClock.now(),
+  });
+  await sync.prepare();
 
   let mock: MockServer | undefined;
   if (settings.mode === 'local') {
@@ -48,7 +70,8 @@ async function main(): Promise<void> {
     log.success('loopback mock API started', { url: `http://127.0.0.1:${mock.port}` });
   }
 
-  const pulse = await createPulse({ settings, env, db, clock: systemClock, seed, log, mock, ca, uiDir: resolve('dist/ui') });
+  const pulse = await createPulse({ settings, env, db, clock: systemClock, seed, log, mock, ca, uiDir: resolve('dist/ui'), sync });
+  sync.onRestored = () => pulse.reload();
   const catalog = pulse.catalog;
   const server = http.createServer(pulse.app);
   server.requestTimeout = 30_000;
@@ -60,12 +83,14 @@ async function main(): Promise<void> {
     await new Promise<void>((r) => ops!.listen(settings.opsPort!, '0.0.0.0', () => r()));
   }
   pulse.scheduler.start(1000);
+  sync.start();
   log.success('orion pulse started', {
     mode: settings.mode,
     environment: catalog.environment,
     revision: catalog.revisionId,
     url: settings.publicUrl || `port ${settings.port} (PULSE_PUBLIC_URL not set: alert emails carry no dashboard link)`,
-    database: db.engine === 'embedded' ? `embedded PostgreSQL (${settings.embeddedDbDir})` : 'PostgreSQL server',
+    store: settings.embeddedDbDir,
+    database: sync.enabled ? `copied every ${Math.round(settings.sync.intervalMs / 1000)}s to ${describeTarget(dbUrl!, settings.database.schema)}` : 'off (data stays on this machine)',
     checks: catalog.checks.filter((c) => c.enabled).length,
     instance: pulse.instanceId,
   });
@@ -77,6 +102,7 @@ async function main(): Promise<void> {
     stopping = true;
     log.info('shutting down', { signal });
     await pulse.stop();
+    await sync.stop();
     server.close();
     ops?.close();
     await mock?.stop();

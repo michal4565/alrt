@@ -17,8 +17,8 @@ It runs as a single Node.js service on port **3626**. That service serves the da
 
 | Mode | Database | Mail | Identity | Used for |
 |---|---|---|---|---|
-| `local` | Embedded PostgreSQL (PGlite) in `data/pgdata`, or a PostgreSQL server if `POSTGRES_HOSTNAME` (or `PULSE_DB_URL`) is set | Captured to the database and `data/mail/*.eml` | Fixed local role | Windows workstation, demos, development |
-| `production` | PostgreSQL server | SMTP or HTTP mail delivery | Trusted proxy, OIDC or LDAP | Container |
+| `local` | Local store in `data/pgdata` (embedded PostgreSQL), also copied to a PostgreSQL server when `PULSE_DATABASE` is on | Captured to the database and `data/mail/*.eml` | Fixed local role | Windows workstation, demos, development |
+| `production` | Local store on the mounted volume, copied to the PostgreSQL server every 5 minutes | SMTP or HTTP mail delivery | Trusted proxy, OIDC or LDAP | Container |
 
 ## Quick start (Windows, PowerShell)
 
