@@ -14,6 +14,7 @@
     "start": "npm run build --silent && node dist/server/main.js",
     "start:prod": "node dist/server/main.js",
     "dev:ui": "vite",
+    "all-code": "node scripts/build-all-code.mjs",
     "validate": "tsx backend/cli/validate.ts",
     "schema": "tsx backend/cli/schema.ts",
     "typecheck": "tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.ui.json --noEmit",

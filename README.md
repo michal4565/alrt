@@ -45,6 +45,11 @@ See [Connect and maintain API monitors](docs/API-MONITORS.md) for GET, POST, JSO
 | `npm run licenses` | List the licence of every installed package (`-- --prod` for runtime only) |
 | `npm run typecheck` | Type-check server and UI |
 | `npm run build` | Compile server (`dist/server`) and UI (`dist/ui`) |
+| `npm run all-code` | Write `ALL_APP_CODE.txt` with the files changed since the last hand-over (see below) |
+
+### Carrying changes to another laptop
+
+`node scripts/build-all-code.mjs` writes `ALL_APP_CODE.txt` with **only the files that changed since the last hand-over** (plus a list of files to delete). On the other laptop: `bash recreate-app.sh -f` (add `--prune` to delete the listed files); it prints what to run next (`npm install`, `npm run build`, restart) only when needed. `--full` writes the whole application, `--again` also includes the hand-over before the last one, `--check` lists without writing. The spreadsheet and pictures travel as base64 text at the end of the file.
 
 ## Architecture
 
