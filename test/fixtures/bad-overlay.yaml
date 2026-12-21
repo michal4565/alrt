@@ -1,0 +1,4 @@
+version: 1
+environment: uat
+checks:
+  no-such-check: { enabled: false }

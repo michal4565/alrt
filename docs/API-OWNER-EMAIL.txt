@@ -1,0 +1,35 @@
+Subject: Action requested | Confirm safe monitoring checks for internal and external APIs
+
+Hi team,
+
+We’re onboarding our internal services and external dependencies to Orion Pulse. Please complete one row in the attached API intake sheet for each operation and environment you own. If you own an external integration, please confirm the provider’s restrictions and identify our internal escalation contact.
+
+Please reply by [date]. For each check, we need the following information.
+
+1. Ownership and impact
+   What service, business operation and environment does this check cover? Who owns it and who is on call? Is it internal or external? What stops working if it fails? Recommend Critical, High, Medium or Low importance and explain why.
+
+2. A safe, repeatable request
+   Provide the HTTPS URL, method, path, query parameters and non-secret headers. Include a sanitized sample request and expected success response. For POST, include the JSON body and the reviewer's name, review date and explanation of why repeating it is safe. For GraphQL, include the read-only query, operation name and variables.
+
+   Use a stable test fixture. Confirm it will not create, change or delete records, send messages, incur unexpected charges or trigger a business workflow. Who maintains the fixture, and when does it expire? If no safe call exists, please suggest a health endpoint or another monitoring signal.
+
+3. Access and restrictions
+   Which authentication scheme, service identity, permissions, credential reference and rotation owner should we use? For OAuth, include the token endpoint and required scopes. For API keys, include the header name. List VPN, proxy, DNS, source IP allowlisting, firewall, TLS/CA or client certificate requirements. Identify any registration, contract or security approval needed.
+
+   Do not email passwords, keys, tokens, private certificates, customer data or live credentials. Share only approved secret references and the access request process.
+
+4. How to recognize a problem
+   Which HTTP codes, content type and response fields prove the operation works? Which values or empty responses are valid? Can HTTP 200 contain an error? Include sanitized failure examples, normal and slow response times, a timeout, and any known false positives.
+
+5. How often we may check
+   What interval do you approve per environment? Include request quotas, burst limits, permitted retries, backoff, 429 handling, cost per call, monitoring hours, maintenance windows and time zone. Confirm whether other callers share the quota. We will account for retries and manual tests.
+
+6. When and whom to alert
+   How many consecutive failures or slow responses should trigger an alert? How many successful checks confirm recovery? When should unacknowledged alerts repeat or escalate? Provide the team and escalation distribution lists, support hours, runbook, log dashboard, provider status page and first troubleshooting steps.
+
+Please identify any details still pending. We will validate each check in a safe environment and confirm the expected alert routing before enabling production monitoring.
+
+Thank you,
+[Your name]
+Orion Pulse monitoring team

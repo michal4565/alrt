@@ -1,0 +1,485 @@
+# Local demo only. The mock server provides these operations and fixtures.
+version: 1
+environment: local
+network:
+  allowedHosts:
+    - 127.0.0.1
+  maxResponseBytes: 262144
+  maxConcurrency: 8
+  perHostConcurrency: 2
+policies:
+  critical:
+    interval: 10s
+    failuresToOpen: 2
+    slowToDegrade: 3
+    successesToResolve: 2
+    repeat: 2m
+    escalateAfter: 2m
+  high:
+    interval: 15s
+    failuresToOpen: 3
+    slowToDegrade: 3
+    successesToResolve: 2
+    repeat: 3m
+    escalateAfter: 3m
+  medium:
+    interval: 30s
+    failuresToOpen: 3
+    slowToDegrade: 3
+    successesToResolve: 2
+    repeat: 5m
+    escalateAfter: 10m
+  low:
+    interval: 60s
+    failuresToOpen: 3
+    slowToDegrade: 3
+    successesToResolve: 2
+    repeat: digest
+    escalateAfter: never
+authProfiles:
+  referenceGateway:
+    type: apiKey
+    header: X-IBM-Client-Id
+    secretEnv: REFERENCE_CLIENT_ID
+  changeGateway:
+    type: oauth2
+    tokenUrlEnv: CHANGE_TOKEN_URL
+    clientIdEnv: CHANGE_CLIENT_ID
+    clientSecretEnv: CHANGE_CLIENT_SECRET
+    scope: change.read
+  changeValidationBasic:
+    type: basic
+    usernameEnv: CHG_SNOW_USER
+    passwordEnv: CHG_SNOW_PASSWORD
+  approvalReader:
+    type: bearer
+    secretEnv: APPROVAL_TOKEN
+owners:
+  reference-team:
+    emailEnv: OWNER_REFERENCE_TEAM
+  change-team:
+    emailEnv: OWNER_CHANGE_TEAM
+  platform-team:
+    emailEnv: OWNER_PLATFORM_TEAM
+  workspace-team:
+    emailEnv: OWNER_WORKSPACE_TEAM
+  messaging-team:
+    emailEnv: OWNER_MESSAGING_TEAM
+  approvals-team:
+    emailEnv: OWNER_APPROVALS_TEAM
+notificationGroups:
+  portal-oncall:
+    description: Orion portal on-call rota for the environment
+    toEnv: NOTIFY_PORTAL_ONCALL
+    escalateTo: portal-escalation
+  portal-escalation:
+    description: Secondary escalation (duty manager)
+    toEnv: NOTIFY_PORTAL_ESCALATION
+  workspace-oncall:
+    toEnv: NOTIFY_WORKSPACE_ONCALL
+    escalateTo: portal-escalation
+  platform-digest:
+    description: Low-importance daily digest
+    toEnv: NOTIFY_PLATFORM_DIGEST
+checks:
+  - id: reference-lookup
+    configKey: DRIFT_API
+    service: Application Reference
+    operation: lookup
+    description: Named GraphQL query for a synthetic application record.
+    cluster: shared
+    scope: external
+    owner: reference-team
+    consumers:
+      - application-search
+      - change-validation
+    importance: critical
+    verifies: read-operation
+    tags:
+      - Required
+    notifyGroup: portal-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/reference-lookup
+    urlEnv: DRIFT_API
+    auth: referenceGateway
+    request:
+      type: graphql
+      method: POST
+      headers:
+        Content-Type: application/json
+      query: |
+        query CheckApplication($id: String!) {
+          applicationDetails(filter: {id: {equals: $id}}) { id }
+        }
+      variables:
+        id: SYNTHETIC-001
+    expect:
+      status:
+        - 200
+      noGraphQLErrors: true
+      assertions:
+        - path: /data/applicationDetails/0/id
+          equals: SYNTHETIC-001
+    timeoutMs: 5000
+    latencyBudgetMs: 1500
+    usageKey: reference
+  - id: change-validation-lookup
+    configKey: CHG_SNOW_API
+    service: Change Validation
+    operation: change lookup
+    description: Read-only lookup of an approved synthetic change fixture.
+    cluster: shared
+    scope: external
+    owner: change-team
+    consumers:
+      - change-validation
+    importance: critical
+    verifies: read-operation
+    tags:
+      - Required
+    notifyGroup: portal-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/change-validation
+    urlEnv: CHG_SNOW_API
+    auth: changeValidationBasic
+    request:
+      type: rest
+      method: GET
+      path: /changes/CHG-SYNTH-0001
+    expect:
+      status:
+        - 200
+      contentType: application/json
+      assertions:
+        - path: /result/number
+          equals: CHG-SYNTH-0001
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    usageKey: change-validation
+  - id: change-reference-lookup
+    configKey: DRIFT_SNOW_API
+    service: Change Reference
+    operation: lookup
+    description: Separate GraphQL operation with its own environment-specific URL.
+    cluster: shared
+    scope: external
+    owner: change-team
+    consumers:
+      - change-validation
+      - release-dashboard
+    importance: critical
+    verifies: read-operation
+    tags:
+      - Required
+    notifyGroup: portal-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/change-reference
+    urlEnv: DRIFT_SNOW_API
+    auth: changeGateway
+    request:
+      type: graphql
+      method: POST
+      query: |
+        query CheckChange($number: String!) {
+          changeRequest(number: $number) { number state }
+        }
+      variables:
+        number: CHG-SYNTH-0001
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /data/changeRequest/number
+          equals: CHG-SYNTH-0001
+    timeoutMs: 5000
+    latencyBudgetMs: 1500
+    usageKey: change-reference
+  - id: openservice-availability
+    configKey: PROJECT_OPENSERVICE_URL
+    service: OpenShift Services
+    operation: service availability
+    cluster: shared
+    scope: internal
+    owner: platform-team
+    consumers:
+      - project-onboarding
+      - namespace-requests
+    importance: critical
+    verifies: health-endpoint
+    notifyGroup: portal-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/openservice
+    urlEnv: PROJECT_OPENSERVICE_URL
+    request:
+      type: rest
+      method: GET
+      path: /healthz
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /status
+          equals: UP
+    timeoutMs: 4000
+    latencyBudgetMs: 1000
+    usageKey: openservice
+  - id: workspace-readiness.cluster-a
+    configKey: WORKSPACE_MANAGER_URL
+    service: Workspace Manager
+    operation: readiness
+    cluster: cluster-a
+    scope: internal
+    owner: workspace-team
+    consumers:
+      - dev-spaces-dashboard
+    importance: high
+    verifies: health-endpoint
+    notifyGroup: workspace-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/workspace-manager
+    urlEnv: WORKSPACE_MANAGER_URL__CLUSTER_A
+    request:
+      type: rest
+      method: GET
+      path: /api/ready
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /status
+          equals: UP
+    timeoutMs: 5000
+    latencyBudgetMs: 1000
+    usageKey: workspace-cluster-a
+  - id: workspace-readiness.cluster-b
+    configKey: WORKSPACE_MANAGER_URL
+    service: Workspace Manager
+    operation: readiness
+    cluster: cluster-b
+    scope: internal
+    owner: workspace-team
+    consumers:
+      - dev-spaces-dashboard
+    importance: high
+    verifies: health-endpoint
+    notifyGroup: workspace-oncall
+    enabled: true
+    runbook: https://runbooks.example.internal/orion-pulse/workspace-manager
+    urlEnv: WORKSPACE_MANAGER_URL__CLUSTER_B
+    request:
+      type: rest
+      method: GET
+      path: /api/ready
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /status
+          equals: UP
+    timeoutMs: 5000
+    latencyBudgetMs: 1000
+    usageKey: workspace-cluster-b
+  - id: resource-quotas
+    configKey: RESOURCE_API
+    service: Resource Manager
+    operation: resource quotas
+    cluster: shared
+    scope: internal
+    owner: platform-team
+    consumers:
+      - namespace-requests
+      - quota-viewer
+    importance: medium
+    verifies: read-operation
+    notifyGroup: portal-oncall
+    enabled: true
+    urlEnv: RESOURCE_API
+    request:
+      type: rest
+      method: GET
+      params:
+        namespace: pulse-synthetic
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /items
+          nonEmpty: true
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    usageKey: resource-quotas
+  - id: resource-limitranges
+    configKey: LIMITRANGES_API
+    service: Resource Manager
+    operation: limit ranges
+    cluster: shared
+    scope: internal
+    owner: platform-team
+    consumers:
+      - namespace-requests
+    importance: medium
+    verifies: read-operation
+    notifyGroup: portal-oncall
+    enabled: true
+    urlEnv: LIMITRANGES_API
+    request:
+      type: rest
+      method: GET
+      params:
+        namespace: pulse-synthetic
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /items
+          type: array
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    usageKey: resource-limitranges
+  - id: resource-storageclasses
+    configKey: STORAGE_CLASS_API
+    service: Resource Manager
+    operation: storage classes
+    cluster: shared
+    scope: internal
+    owner: platform-team
+    consumers:
+      - storage-requests
+    importance: low
+    verifies: read-operation
+    notifyGroup: platform-digest
+    enabled: true
+    urlEnv: STORAGE_CLASS_API
+    request:
+      type: rest
+      method: GET
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /items
+          nonEmpty: true
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    usageKey: resource-storageclasses
+  - id: notification-dispatcher.v1
+    configKey: MAIL_API
+    service: Notification Dispatcher
+    operation: v1 health
+    description: Approved health endpoint only. Pulse never sends mail through a routine probe.
+    cluster: shared
+    scope: internal
+    owner: messaging-team
+    consumers:
+      - approval-notifications
+      - workspace-notifications
+    importance: high
+    verifies: health-endpoint
+    notifyGroup: portal-oncall
+    enabled: true
+    urlEnv: MAIL_API
+    request:
+      type: rest
+      method: GET
+      path: /health
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /status
+          equals: UP
+    timeoutMs: 4000
+    latencyBudgetMs: 1000
+    usageKey: mail-v1
+  - id: notification-dispatcher.v2
+    configKey: MAIL_API_V2
+    service: Notification Dispatcher
+    operation: v2 health
+    description: Approved health endpoint only. Replace with a documented dry-run operation when one exists.
+    cluster: shared
+    scope: internal
+    owner: messaging-team
+    consumers:
+      - approval-notifications
+      - workspace-notifications
+    importance: high
+    verifies: health-endpoint
+    notifyGroup: portal-oncall
+    enabled: true
+    urlEnv: MAIL_API_V2
+    request:
+      type: rest
+      method: GET
+      path: /health
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /status
+          equals: UP
+    timeoutMs: 4000
+    latencyBudgetMs: 1000
+    usageKey: mail-v2
+  - id: approval-status-lookup
+    configKey: ONEAPPROVAL_STATUS_URL
+    service: Approval Status
+    operation: status lookup
+    cluster: shared
+    scope: external
+    owner: approvals-team
+    consumers:
+      - approval-tracker
+      - change-validation
+    importance: high
+    verifies: read-operation
+    notifyGroup: portal-oncall
+    enabled: true
+    urlEnv: ONEAPPROVAL_STATUS_URL
+    auth: approvalReader
+    request:
+      type: rest
+      method: GET
+      params:
+        requestId: SYNTH-REQ-0001
+    expect:
+      status:
+        - 200
+      assertions:
+        - path: /requestId
+          equals: SYNTH-REQ-0001
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    usageKey: approval-status
+  - id: approval-message-publisher
+    configKey: SEND_TO_ONEAPPROVAL_URL
+    service: Approval Message Publisher
+    operation: publish
+    cluster: shared
+    scope: external
+    owner: approvals-team
+    consumers:
+      - approval-requests
+    importance: unassigned
+    verifies: dry-run
+    tags:
+      - Required
+    notifyGroup: portal-oncall
+    enabled: false
+    disabledReason: Publishing would create a real approval message. Enable only after the owner documents a dry-run or
+      health operation.
+  - id: pipeline-launcher
+    configKey: ORION_ENV_GW_ENDPOINT
+    service: Pipeline Launcher
+    operation: launch
+    cluster: shared
+    scope: internal
+    owner: platform-team
+    consumers:
+      - environment-provisioning
+    importance: unassigned
+    verifies: dry-run
+    tags:
+      - Required
+    notifyGroup: portal-oncall
+    enabled: false
+    disabledReason: Launching starts a real pipeline. Enable only after a documented read-only status or dry-run endpoint is approved.

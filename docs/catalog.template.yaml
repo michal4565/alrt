@@ -1,0 +1,77 @@
+# Orion Pulse onboarding template. Copy one block into the catalog, fill every field, then run:
+#   npm run validate -- --catalog <catalog> --env-file <env file>
+# Keep the check disabled (enabled: false + disabledReason) until the owner has approved the operation,
+# fixture, thresholds and recipients. See docs/RUNBOOK.md "Onboarding a check".
+
+version: 1
+environment: uat
+network:
+  allowedHosts: []                  # approved hosts only, e.g. "api.example.internal" or "*.apps.uat.example.internal"
+authProfiles: {}                    # e.g. myProfile: { type: apiKey, header: X-Api-Key, secretEnv: MY_SERVICE_KEY }
+owners: {}                          # e.g. my-team: { emailEnv: OWNER_MY_TEAM }
+notificationGroups: {}              # e.g. my-oncall: { toEnv: NOTIFY_MY_ONCALL, escalateTo: my-escalation }
+checks:
+  # ---- REST check -------------------------------------------------------------------------------
+  - id: ""                          # stable, lowercase, never derived from the URL; include cluster if per-cluster
+    configKey: ""                   # inventory alias, informational only
+    service: ""                     # human name shown in email subjects
+    operation: ""                   # what is exercised, e.g. "lookup", "readiness"
+    description: ""
+    cluster: ""                     # target cluster or "shared"
+    scope: internal                 # internal | external
+    owner: ""                       # key in owners
+    consumers: []                   # plugins/workflows that may be affected
+    importance: unassigned          # critical | high | medium | low (business importance; unassigned keeps it off)
+    verifies: health-endpoint       # health-endpoint | read-operation | dry-run | end-to-end
+    tags: []                        # inventory tags such as Required are preserved, never mapped to a priority
+    notifyGroup: ""                 # key in notificationGroups
+    enabled: false
+    disabledReason: "awaiting owner approval of operation and fixture"
+    runbook: https://runbooks.example.internal/orion-pulse/CHANGE-ME
+    urlEnv: ""                      # UPPER_SNAKE env var holding the base URL (no query string)
+    auth: ""                        # key in authProfiles, or remove for no auth
+    request:
+      type: rest
+      method: GET                   # GET | HEAD | POST (POST needs reviewed: {by, date, note})
+      path: /health
+      params: {}                    # synthetic query parameters only
+    expect:
+      status: [200]
+      contentType: application/json
+      assertions:
+        - { path: /status, equals: "UP" }
+    timeoutMs: 5000
+    latencyBudgetMs: 2000
+    # policy: { failuresToOpen: 3 }  # optional per-check override of the importance defaults
+    # schedule: { interval: 60s }
+
+  # ---- GraphQL check ----------------------------------------------------------------------------
+  - id: ""
+    service: ""
+    operation: ""
+    cluster: ""
+    scope: external
+    owner: ""
+    consumers: []
+    importance: unassigned
+    verifies: read-operation
+    notifyGroup: ""
+    enabled: false
+    disabledReason: "awaiting owner approval of query and synthetic record"
+    urlEnv: ""
+    auth: ""
+    request:
+      type: graphql
+      method: POST
+      query: |
+        query CheckSomething($id: String!) {
+          something(id: $id) { id }
+        }
+      variables: { id: "SYNTHETIC-001" }
+    expect:
+      status: [200]
+      noGraphQLErrors: true
+      assertions:
+        - { path: /data/something/id, equals: "SYNTHETIC-001" }
+    timeoutMs: 5000
+    latencyBudgetMs: 1500

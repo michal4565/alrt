@@ -1,0 +1,87 @@
+.dashboard h1 { font-size:clamp(26px,2.5vw,38px); font-weight:670 }
+.dashboard h1 span {
+  background:linear-gradient(108deg,var(--internal),#d96baa,#ed8e41);
+  color:transparent;background-clip:text;
+}
+[data-theme=dark] .main:has(.dashboard) {
+  background:radial-gradient(ellipse 55% 490px at 99% 6%,#ef76251e,transparent),
+             radial-gradient(ellipse 50% 420px at 0 32%,#7542f123,transparent);
+}
+.activity-panel {
+  display:grid; grid-template-columns:minmax(210px,24%) minmax(0,1fr);
+  gap:clamp(24px,3vw,52px);padding:clamp(18px,2vw,34px);
+  border-radius:20px;
+  background:radial-gradient(ellipse 48% 135% at 99% 0,#fd923214,transparent),
+             radial-gradient(ellipse 40% 110% at 0 100%,#834bff18,transparent),
+             color-mix(in srgb,var(--surface) 86%,transparent);
+}
+.activity-summary {align-self:center}
+.activity-summary>.row {font-weight:550;color:var(--text-2)}
+.activity-summary>.row svg {color:var(--ok)}
+.activity-summary strong {display:block;letter-spacing:-.06em;font-size:clamp(38px,3.65vw,64px);font-weight:680;line-height:1.35}
+.sample-count {font-size:13px;color:var(--text-2)}
+.activity-legend {display:grid;gap:7px;margin-top:20px}
+.band-internal {--band:#aa83ff}
+.band-external {--band:#47d8c3}
+.band-failed {--band:#ff7963}
+.activity-legend .row {
+  padding:9px 12px;font-size:13px;font-weight:500;
+  border-radius:9px;border:1px solid color-mix(in srgb,var(--band) 35%,transparent);
+  background:color-mix(in srgb,var(--band) 9%,transparent)
+}
+.activity-legend i {background:var(--band);box-shadow:0 0 10px color-mix(in srgb,var(--band) 60%,transparent)}
+.activity-legend b {margin-left:auto}
+.activity-chart {min-width:0;display:flex;flex-direction:column}
+.activity-chart h2 {font-size:17px}
+.line-key,.chart-footer {font-size:12px;color:var(--text-2)}
+.line-key::before {content:'';display:inline-block;width:20px;border-top:2px dashed var(--text);vertical-align:middle;margin-right:7px}
+.line-key b {color:var(--text);margin-left:4px}
+.bar-plot {position:relative;display:flex;min-height:clamp(176px,14vw,250px);flex:1;margin:31px 52px 40px 36px}
+.tick {position:absolute;left:0;right:0;border-top:1px solid color-mix(in srgb,var(--text-3) 22%,transparent)}
+.tick span,.column small {font:500 11.5px var(--font);color:var(--text-3);position:absolute;white-space:nowrap}
+.tick span {transform:translateY(-50%);right:calc(100% + 9px)}
+.tick span+span {left:calc(100% + 9px);right:auto}
+.column {
+  display:flex;flex-direction:column-reverse;align-items:center;position:relative;
+  flex:1;min-width:0;padding:0;border:0;background:none;color:inherit;cursor:crosshair;
+}
+.column span {
+  display:block;width:68%;border-radius:4px;
+  background:linear-gradient(var(--band),color-mix(in srgb,var(--band) 60%,#24203e));
+  box-shadow:inset 0 -1px 0 var(--surface);opacity:.79;
+  transition:height .45s ease,opacity .18s;
+}
+.column.focused span {opacity:1}
+.column.focused {background:linear-gradient(transparent,#a89bff0d)}
+.column small {top:calc(100% + 9px)}
+.column.focused small {color:var(--text);font-weight:650}
+.bar-plot svg {position:absolute;inset:0;width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 1px 2px #13132666)}
+.column i {position:absolute;transform:translateY(-50%);z-index:1;border-radius:50%;background:var(--surface);border:2px solid var(--text);transition:top .45s}
+.column.focused i {box-shadow:0 0 0 5px #b6aaff45;width:11px;height:11px}
+.chart-footer a {display:flex;align-items:center;gap:4px;color:var(--accent-text);font-weight:600}
+.activity-panel.skeleton {height:322px}
+@media(max-width:1050px) {
+  .column:nth-of-type(odd) small {display:none}
+  .bar-plot {margin-left:28px}
+}
+@media(max-width:760px) {
+  .activity-panel {grid-template-columns:1fr;gap:20px}
+  .activity-summary {display:grid;grid-template-columns:1fr 1.2fr;align-items:center}
+  .activity-legend {grid-column:2;grid-row:1 / span 3;margin:0}
+  .activity-legend .row {font-size:11px;padding:6px;gap:4px}
+  .activity-summary strong {font-size:clamp(26px,7vw,38px)}
+  .sample-count {font-size:11px}
+  .bar-plot {margin-right:40px}
+  .tick span,.column small {font-size:10px}
+  .column:nth-of-type(odd) small {display:none}
+  .activity-chart h2 {font-size:15px}
+}
+@media(max-width:480px) {
+  .column:nth-of-type(4n) small {display:none}
+  .activity-summary {gap:4px}
+  .activity-panel {padding:13px}
+}
+
+.activity-legend button { cursor:pointer;color:inherit;font:inherit }
+.activity-legend button:hover,.column span:hover { filter:brightness(1.25);outline:1px solid var(--band) }
+.column span[data-band=failed]:not([style*="height: 0%"]) { min-height:4px }
