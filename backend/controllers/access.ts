@@ -178,7 +178,7 @@ export function createAccessController(ctx: ApiContext) {
       '',
       'If you can read this, alert emails can reach this address.',
       `Sent:       ${zonedText(clock.now(), settings.timeZone)} (${new Date(clock.now()).toISOString()})`,
-      `Dashboard:  ${settings.publicUrl}`,
+      ...(settings.publicUrl ? [`Dashboard:  ${settings.publicUrl}`] : []),
     ].join('\n');
     const attempts: { transport: string; accepted: boolean; detail: string }[] = [];
     for (const t of built.transports) {

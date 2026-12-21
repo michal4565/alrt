@@ -64,12 +64,15 @@ export interface Settings {
   host: string;
   port: number;
   opsPort: number | null;
+  /** Address people use to open Pulse; used for links in alert emails. Empty when not set: emails then carry no link. */
   publicUrl: string;
   /** Seed catalog (and overlay) loaded into the database when its configuration tables are empty. */
   initialEnvironment?: string;
   catalogPath: string;
   overlayPath?: string;
   dbUrl?: string;
+  /** PostgreSQL server details beyond the connection address. */
+  database: DatabaseSettings;
   /** Embedded PostgreSQL data directory, used in local mode when PULSE_DB_URL is not set. */
   embeddedDbDir: string;
   /** Optional platform-level host allowlist; the allowlist edited in the UI can only narrow it. */
@@ -146,6 +149,35 @@ export interface Settings {
   };
 }
 
+export interface DatabaseSettings {
+  /** Schema that holds the Pulse tables (POSTGRES_SCHEMA). Created if missing. */
+  schema?: string;
+  /** Role to switch to after connecting (POSTGRES_SET_ROLE), for databases that grant rights to an owner role. */
+  setRole?: string;
+  /** DATABASE_SSL: '' (no TLS unless a CA file is given), require/true, or no-verify. */
+  sslMode: string;
+  /** POSTGRES_SSL_CA_FILE: CA certificate that signed the database server certificate. */
+  sslCaFile?: string;
+  /** POSTGRES_SSL_CHECK_IDENTITY: also check that the certificate names the host (default true). */
+  sslCheckIdentity: boolean;
+  /** POSTGRES_SSL_VERIFY: auto (default: verify, fall back with a warning), true (always verify) or false (never). */
+  sslVerify: string;
+}
+
+/**
+ * Connection address for the PostgreSQL server: PULSE_DB_URL (or DATABASE_URL), otherwise built from
+ * POSTGRES_HOSTNAME, POSTGRES_PORT, POSTGRES_DATABASE and POSTGRES_USER. The password is never put in
+ * the address; it is read separately from PULSE_DB_PASSWORD or POSTGRES_PASSWORD.
+ */
+export function databaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.PULSE_DB_URL) return env.PULSE_DB_URL;
+  const host = env.POSTGRES_HOSTNAME || env.POSTGRES_HOST;
+  if (!host) return undefined;
+  const user = encodeURIComponent(env.POSTGRES_USER || 'postgres');
+  const port = env.POSTGRES_PORT || '5432';
+  return `postgres://${user}@${host}:${port}/${encodeURIComponent(env.POSTGRES_DATABASE || 'postgres')}`;
+}
+
 const list = (v?: string) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : []);
 const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
 const bool = (v: string | undefined, d: boolean) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
@@ -191,11 +223,19 @@ export function loadSettings(input: NodeJS.ProcessEnv): Settings {
     host: env.PULSE_HOST ?? (local ? '127.0.0.1' : '0.0.0.0'),
     port,
     opsPort: local ? null : int(env.PULSE_OPS_PORT, 9090),
-    publicUrl: (env.PULSE_PUBLIC_URL ?? `http://127.0.0.1:${port}`).replace(/\/$/, ''),
+    publicUrl: (env.PULSE_PUBLIC_URL ?? (local ? `http://127.0.0.1:${port}` : '')).replace(/\/$/, ''),
     initialEnvironment: !local && !env.PULSE_CATALOG && !env.PULSE_CATALOG_OVERLAY ? env.PULSE_ENVIRONMENT : undefined,
     catalogPath: env.PULSE_CATALOG ?? (local ? 'backend/mock/catalog.yaml' : '/etc/orion-pulse/catalog.yaml'),
     overlayPath: env.PULSE_CATALOG_OVERLAY || undefined,
-    dbUrl: env.PULSE_DB_URL || undefined,
+    dbUrl: databaseUrl(env),
+    database: {
+      schema: (env.POSTGRES_SCHEMA || env.DATABASE_SCHEMA || '').trim() || undefined,
+      setRole: (env.POSTGRES_SET_ROLE || '').trim() || undefined,
+      sslMode: (env.DATABASE_SSL ?? env.POSTGRES_SSL ?? '').trim(),
+      sslCaFile: (env.POSTGRES_SSL_CA_FILE || '').trim() || undefined,
+      sslCheckIdentity: bool(env.POSTGRES_SSL_CHECK_IDENTITY, true),
+      sslVerify: (env.POSTGRES_SSL_VERIFY || 'auto').trim(),
+    },
     embeddedDbDir: env.PULSE_EMBEDDED_DB_DIR ?? 'data/pgdata',
     hostCeiling: list(env.PULSE_HOST_ALLOWLIST),
     secretsDir: env.PULSE_SECRETS_DIR || undefined,
@@ -295,9 +335,8 @@ export function validateSettings(s: Settings, env: NodeJS.ProcessEnv): void {
     if (s.auth.mode === 'proxy' && !env.PULSE_PROXY_SECRET && !env.PULSE_PROXY_SECRET_FILE) errs.push('PULSE_PROXY_SECRET is required for proxy authentication');
     if (s.auth.mode === 'oidc' && (!s.auth.oidcIssuer || !s.auth.oidcAudience || !s.auth.oidcJwksUrl)) errs.push('PULSE_OIDC_ISSUER, PULSE_OIDC_AUDIENCE and PULSE_OIDC_JWKS_URL are required for oidc authentication');
     if (!s.auth.viewerGroups.length && !s.auth.operatorGroups.length && !s.auth.adminGroups.length && !s.auth.ldap.adminUsers.length && !(s.auth.mode === 'ldap' && s.auth.ldap.defaultRole)) errs.push('at least one of PULSE_ROLE_VIEWER_GROUPS / PULSE_ROLE_OPERATOR_GROUPS / PULSE_ROLE_ADMIN_GROUPS is required');
-    if (!s.dbUrl) errs.push('PULSE_DB_URL (PostgreSQL server) is required in production');
+    if (!s.dbUrl) errs.push('a PostgreSQL server is required in production: set POSTGRES_HOSTNAME, POSTGRES_DATABASE and POSTGRES_USER (or PULSE_DB_URL)');
     if (s.mail.transports.includes('capture')) errs.push('the capture mail transport is for local demo only');
-    if (s.publicUrl.startsWith('http://127.0.0.1')) errs.push('PULSE_PUBLIC_URL must be set to the Route URL used in email links');
   }
   if (!['local', 'ldap', 'proxy', 'oidc'].includes(s.auth.mode)) errs.push('invalid PULSE_AUTH_MODE (local, ldap, proxy or oidc)');
   if (s.mode === 'local' && s.auth.mode === 'ldap' && !s.auth.ldap.mockUsers.length) for (const m of ldapProblems(s.auth.ldap, env, s.secretsDir)) errs.push(`LDAP sign-in needs ${m}`);
@@ -315,6 +354,9 @@ export function validateSettings(s: Settings, env: NodeJS.ProcessEnv): void {
   if (!/^[A-Za-z_][A-Za-z0-9_]{0,60}$/.test(s.usage.label)) errs.push('PULSE_USAGE_LABEL must be a Prometheus label name');
   if ((s.auth.mode === 'local' || s.auth.ldap.mockUsers.length) && !['127.0.0.1', '::1'].includes(s.host)) errs.push('Local sign-in requires a loopback PULSE_HOST');
   if (s.auth.ldap.mockUsers.length && s.auth.ldap.url) errs.push('Remove PULSE_LDAP_MOCK_USERS when configuring a real directory');
+  if (s.database.schema && !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s.database.schema)) errs.push('POSTGRES_SCHEMA must be a plain schema name (letters, digits, underscore)');
+  if (s.database.setRole && !/^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/.test(s.database.setRole)) errs.push('POSTGRES_SET_ROLE is not a valid role name');
+  if (s.publicUrl && !/^https?:\/\/[^\s]+$/i.test(s.publicUrl)) errs.push('PULSE_PUBLIC_URL must start with http:// or https://');
   if (s.digest.hour < 0 || s.digest.hour > 23) errs.push('PULSE_DIGEST_HOUR must be 0-23');
   if (!['viewer', 'operator', 'admin'].includes(s.auth.localRole)) errs.push('PULSE_LOCAL_ROLE must be reader, editor or admin (viewer and operator also accepted)');
   for (const t of s.mail.transports) if (!['smtp', 'api', 'dispatcher', 'capture'].includes(t)) errs.push(`unknown mail transport "${t}"`);

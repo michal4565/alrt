@@ -126,7 +126,7 @@ export function bodyFor(
   out.push(line('Observed', inc.observed));
   out.push(line('Owner', ctx.owner));
   out.push(line('Notified groups', ctx.groups.join(', ')));
-  out.push(line('Dashboard', `${ctx.publicUrl}/#/incidents/${inc.id}`));
+  if (ctx.publicUrl) out.push(line('Dashboard', `${ctx.publicUrl}/#/incidents/${inc.id}`));
   out.push(line('Runbook', check?.runbook ?? 'not configured'));
   if (event === 'closed')
     out.push(
@@ -151,7 +151,7 @@ export function digestFor(target: string, environment: string, rows: IncidentVie
   const lines = [`Daily low-importance digest for ${group} (${at(now)}).`, ''];
   for (const r of rows) {
     lines.push(`${r.id}  ${r.state.toUpperCase().padEnd(8)} ${r.service} / ${r.operation} (${r.cluster})  since ${at(r.first_failure_at)}  ${r.reason_code ?? ''}`);
-    lines.push(`    ${publicUrl}/#/incidents/${r.id}`);
+    if (publicUrl) lines.push(`    ${publicUrl}/#/incidents/${r.id}`);
   }
   return { subject, body: lines.join('\n') };
 }

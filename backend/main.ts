@@ -27,7 +27,18 @@ async function main(): Promise<void> {
 
   const ca = settings.caFile ? [readFileSync(settings.caFile, 'utf8')] : undefined;
   const db = settings.dbUrl
-    ? await openPostgres(settings.dbUrl, { password: resolveSecret('PULSE_DB_PASSWORD', env, settings.secretsDir), ca: ca?.join('\n') })
+    ? await openPostgres(settings.dbUrl, {
+        password: resolveSecret('PULSE_DB_PASSWORD', env, settings.secretsDir),
+        database: settings.database,
+        ca: ca?.join('\n'),
+        onTls: (tls) => {
+          if (tls.verified === false)
+            log.warn('PostgreSQL: TLS is on but the server certificate is NOT checked', {
+              reason: tls.reason,
+              fix: 'set POSTGRES_SSL_CA_FILE to the CA that signed the database certificate',
+            });
+        },
+      })
     : await openEmbeddedPostgres(settings.embeddedDbDir);
 
   let mock: MockServer | undefined;
@@ -53,7 +64,7 @@ async function main(): Promise<void> {
     mode: settings.mode,
     environment: catalog.environment,
     revision: catalog.revisionId,
-    url: settings.publicUrl,
+    url: settings.publicUrl || `port ${settings.port} (PULSE_PUBLIC_URL not set: alert emails carry no dashboard link)`,
     database: db.engine === 'embedded' ? `embedded PostgreSQL (${settings.embeddedDbDir})` : 'PostgreSQL server',
     checks: catalog.checks.filter((c) => c.enabled).length,
     instance: pulse.instanceId,

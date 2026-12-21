@@ -1,0 +1,19 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
+spec:
+  to:
+    kind: Service
+    name: orion-pulse
+    weight: 100
+  port:
+    targetPort: http               # only the dashboard is exposed; the ops port stays inside the cluster
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None

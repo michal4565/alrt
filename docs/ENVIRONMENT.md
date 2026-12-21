@@ -6,59 +6,36 @@ Build from the repository root with `docker build -t orion-pulse:prod .`. To use
 
 Set `PULSE_ENVIRONMENT` to `prod`, `uat` or `cob`. Use a separate PostgreSQL database per environment with permission to create and migrate tables. An empty database starts with no monitors and uses the host allowlist below. Sign in with the bootstrap administrator ID, configure teams and recipients in Settings, then add monitors. Subsequent starts use the saved configuration. Changing the environment label does not reset or migrate an existing database.
 
-The following examples show how to populate your own existing OpenShift resources. No Helm chart, deployment files, persistent application volume or per-environment YAML overlay is required.
+## Deploying to OpenShift
 
-### ConfigMap data
+The `deploy` folder holds two equivalent ways to deploy. Use one of them:
 
-```yaml
-data:
-  PULSE_ENVIRONMENT: "prod"
-  PULSE_TIMEZONE: "America/Chicago"
-  PULSE_PUBLIC_URL: "https://pulse.example.internal"
-  PULSE_AUTH_MODE: "ldap"
-  PULSE_LDAP_URL: "ldaps://directory.example.internal"
-  PULSE_LDAP_BASE_DN: "DC=example,DC=internal"
-  PULSE_LDAP_DOMAIN_SUFFIX: "example.internal"
-  PULSE_ADMINS: "bootstrap-user"
-  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
-  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
-  PULSE_HOST_ALLOWLIST: "api.example.internal,*.services.example.internal"
-  PULSE_MAIL_TRANSPORTS: "api"
-  NOTIFICATION_MAIL_URL: "https://mail.example.internal"
-  NOTIFICATION_MAIL_PATH: "/send-mail/v3"
-  NOTIFICATION_DEFAULT_SENDER: "pulse@example.internal"
-  PULSE_LOG_FORMAT: "pretty"
-```
+- `deploy/openshift`: plain manifests. Fill in the Secret values in the cluster, then run `oc apply -k deploy/openshift`.
+- `deploy/helm/orion-pulse`: a Helm chart. Set the same values in `values.yaml` or with `--set`, then run `helm upgrade --install orion-pulse deploy/helm/orion-pulse`.
 
-### Secret values
+Both create a ServiceAccount, ConfigMap, Secret, Deployment (2 pods), PodDisruptionBudget, Service, Route and NetworkPolicy. No persistent volume is needed because all data is in PostgreSQL. Only one pod runs the checks at a time; the other takes over if it stops. The Route exposes only the dashboard port (3626). The ops port (9090) serves `/healthz` and `/metrics` inside the cluster.
 
-Use your secret manager to populate these placeholders. When using directory search with a service account, replace the domain suffix with `PULSE_LDAP_SERVICE_DN` and add `PULSE_LDAP_SERVICE_PASSWORD` to the Secret.
+### ConfigMap
 
-```yaml
-stringData:
-  PULSE_DB_URL: "postgresql://pulse@db.example.internal:5432/pulse"
-  PULSE_DB_PASSWORD: "<database password>"
-  NOTIFICATION_EMAIL_USERNAME: "<mail account>"
-  NOTIFICATION_EMAIL_PASSWORD: "<mail credential>"
-  PULSE_METRICS_TOKEN: "<private scrape token>"
-```
+Settings that are not secret: sign-in (`PULSE_AUTH_MODE`, `PULSE_LDAP_URL`, `PULSE_LDAP_BASE_DN`, `PULSE_LDAP_SERVICE_DN`, `PULSE_LDAP_DOMAIN_SUFFIX`, `PULSE_LDAP_TLS_VERIFY`), roles (`PULSE_ADMINS`, `PULSE_ROLE_*_GROUPS`), `PULSE_ENVIRONMENT`, `PULSE_TIMEZONE`, `PULSE_HOST_ALLOWLIST`, mail (`PULSE_MAIL_TRANSPORTS`, `NOTIFICATION_MAIL_URL`, `NOTIFICATION_MAIL_PATH`, `NOTIFICATION_DEFAULT_SENDER`, `NOTIFICATION_GREETING`), database (`POSTGRES_DATABASE`, `POSTGRES_SCHEMA`, `DATABASE_SSL`, `POSTGRES_SSL_*`) and `PULSE_LOG_FORMAT`.
 
-### Container excerpt
+### Secret
 
-```yaml
-envFrom:
-  - configMapRef:
-      name: orion-pulse-config
-  - secretRef:
-      name: orion-pulse-secret
-ports:
-  - {name: http, containerPort: 3626}
-  - {name: ops, containerPort: 9090}
-livenessProbe:
-  httpGet: {path: /healthz, port: http}
-readinessProbe:
-  httpGet: {path: /readyz, port: http}
-```
+`PULSE_LDAP_SERVICE_PASSWORD`, `NOTIFICATION_EMAIL_USERNAME`, `NOTIFICATION_EMAIL_PASSWORD`, `POSTGRES_HOSTNAME`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `PULSE_METRICS_TOKEN`. Fill the values in the cluster or your secret manager. Never commit real passwords.
+
+### Database
+
+Pulse connects to `POSTGRES_HOSTNAME`:`POSTGRES_PORT` (default 5432), database `POSTGRES_DATABASE`, as `POSTGRES_USER` with `POSTGRES_PASSWORD`. A single `PULSE_DB_URL` can be given instead. Pulse creates and upgrades its own tables at startup.
+
+- `POSTGRES_SCHEMA` is the schema for the Pulse tables, for example `orion_pulse`. Pulse creates it when the account is allowed to; otherwise ask the DBA to create it. **Give Pulse its own schema.** Pulse refuses to start in a schema that already holds another application's tables, so it can never change them.
+- `POSTGRES_SET_ROLE` switches to an owner role after connecting, when your database grants rights to that role.
+- `DATABASE_SSL`: `require` uses TLS; `no-verify` uses TLS without checking the server certificate. Leave it empty for no TLS.
+- `POSTGRES_SSL_CA_FILE` is the CA that signed the database certificate. `POSTGRES_SSL_CHECK_IDENTITY=false` accepts a certificate issued for another host name.
+- `POSTGRES_SSL_VERIFY`: `auto` (default) checks the certificate and, if it is not trusted, connects anyway and logs a warning; `true` always checks; `false` never checks.
+
+### Links in alert emails
+
+`PULSE_PUBLIC_URL` is optional. When it is set, alert emails link to the incident in the dashboard. When it is not set, emails carry all the details but no link.
 
 Point the public Service at the named http port and use HTTPS with redirect on the Route. Keep ops internal. The runtime supports an arbitrary non-root UID and read-only root filesystem.
 
@@ -72,9 +49,8 @@ For optional file-based initialization, set `PULSE_CATALOG` to the path of your 
 
 | Variable | What to supply |
 |---|---|
-| `PULSE_PUBLIC_URL` | Public HTTPS base URL used for incident links |
-| `PULSE_DB_URL` | PostgreSQL connection URL including database and username |
-| `PULSE_DB_PASSWORD` | Database password if required by your database |
+| `PULSE_PUBLIC_URL` | Optional. Dashboard address used for links in alert emails |
+| `POSTGRES_HOSTNAME`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA` | PostgreSQL server, see Database above. `PULSE_DB_URL` and `PULSE_DB_PASSWORD` can be used instead |
 | `PULSE_AUTH_MODE` | Choose one mode below |
 | `PULSE_ROLE_VIEWER_GROUPS`, `PULSE_ROLE_OPERATOR_GROUPS`, `PULSE_ROLE_ADMIN_GROUPS` | Comma-separated group names. Set at least one group mapping or supply LDAP admins |
 | `PULSE_MAIL_FROM`, `PULSE_MAIL_TRANSPORTS` | Sender address and comma-separated transport order. Configure at least one usable transport below |

@@ -19,3 +19,4 @@
 ALL_APP_CODE.txt
 recreate-app.sh
 .handoff-state*.json
+deploy/

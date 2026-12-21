@@ -144,7 +144,7 @@ Details are sanitized before they are stored. They contain no response bodies, t
 | `leases`, `kv` | Scheduler lease and heartbeat | Live |
 | `captured_mail` | Local mode only | 365 d |
 
-All data is in PostgreSQL. Production uses a PostgreSQL server (`PULSE_DB_URL`). Local mode, and the tests, use PGlite, a WebAssembly build of PostgreSQL that runs inside the Node process and persists to `data/pgdata`, so the same SQL, types and migrations run everywhere. Ids are `TEXT`, times are `BIGINT` epoch milliseconds, and upserts use `ON CONFLICT`. Migrations and configuration writes run under advisory locks.
+All data is in PostgreSQL. Production uses a PostgreSQL server (`POSTGRES_*` settings or `PULSE_DB_URL`), in its own schema. Local mode, and the tests, use PGlite, a WebAssembly build of PostgreSQL that runs inside the Node process and persists to `data/pgdata`, so the same SQL, types and migrations run everywhere. Ids are `TEXT`, times are `BIGINT` epoch milliseconds, and upserts use `ON CONFLICT`. Migrations and configuration writes run under advisory locks.
 
 ## 6. Availability compared with incident duration
 

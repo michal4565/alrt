@@ -1,4 +1,6 @@
 import { mkdirSync } from 'node:fs';
+import type { DatabaseSettings } from '../config/settings.js';
+import { resolveTls, type TlsChoice } from './pgSsl.js';
 
 export type Row = Record<string, unknown>;
 export type Param = string | number | boolean | null | undefined;
@@ -163,20 +165,62 @@ export async function openEmbeddedPostgres(dataDir?: string): Promise<Db> {
   return pgSingle(pg as unknown as PgQueryable & { close: () => Promise<void> });
 }
 
+const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+export type PostgresOptions = {
+  password?: string;
+  /** Schema, role and TLS settings (POSTGRES_SCHEMA, POSTGRES_SET_ROLE, DATABASE_SSL, POSTGRES_SSL_*). */
+  database?: DatabaseSettings;
+  /** Platform CA bundle (PULSE_CA_FILE), trusted for the database when POSTGRES_SSL_CA_FILE is not set. */
+  ca?: string;
+  max?: number;
+  /** Called once with the TLS decision so it can be logged. */
+  onTls?: (tls: TlsChoice) => void;
+};
+
 /** Pooled PostgreSQL for production. Each transaction uses a dedicated pool client. */
-export async function openPostgres(url: string, opts: { password?: string; ca?: string; max?: number } = {}): Promise<Db> {
+export async function openPostgres(url: string, opts: PostgresOptions = {}): Promise<Db> {
   const pg = (await import('pg')).default;
   pg.types.setTypeParser(20, (v: string) => Number(v)); // int8
   pg.types.setTypeParser(1700, (v: string) => Number(v)); // numeric
+  const d: DatabaseSettings = opts.database ?? { sslMode: '', sslCheckIdentity: true, sslVerify: 'auto' };
+  const tls = await resolveTls(d, opts.ca, async (ssl) => {
+    const probe = new pg.Client({ connectionString: url, password: opts.password, ssl, connectionTimeoutMillis: 8000 });
+    probe.on('error', () => undefined);
+    try {
+      await probe.connect();
+    } finally {
+      await probe.end().catch(() => undefined);
+    }
+  });
+  opts.onTls?.(tls);
   const pool = new pg.Pool({
     connectionString: url,
     password: opts.password,
     max: opts.max ?? 5,
-    connectionTimeoutMillis: 5000,
+    connectionTimeoutMillis: 8000,
     idleTimeoutMillis: 30000,
-    ssl: opts.ca ? { ca: opts.ca, rejectUnauthorized: true } : undefined,
+    keepAlive: true,
+    ssl: tls.ssl,
   });
   pool.on('error', () => undefined); // idle client errors surface through readiness
+  if (d.schema) {
+    // Create the schema if the account may; otherwise it must already exist (made by the DBA).
+    const c = await pool.connect();
+    try {
+      if (d.setRole) await c.query(`SET ROLE ${ident(d.setRole)}`);
+      await c.query(`CREATE SCHEMA IF NOT EXISTS ${ident(d.schema)}`).catch(() => undefined);
+    } finally {
+      c.release(true);
+    }
+  }
+  if (d.schema || d.setRole) {
+    // Every new connection switches role and schema before it serves a query (queries queue behind this).
+    const setup = [d.setRole ? `SET ROLE ${ident(d.setRole)}` : '', d.schema ? `SET search_path TO ${ident(d.schema)}` : ''].filter(Boolean).join('; ');
+    pool.on('connect', (client) => {
+      client.query(setup).catch(() => undefined);
+    });
+  }
   const make = (q: PgQueryable): Db => {
     const self: Db = {
       dialect: 'postgres',

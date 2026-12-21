@@ -1,0 +1,152 @@
+nameOverride: ""
+fullnameOverride: ""
+
+# One pod runs the checks at a time (database lease); the other takes over if it stops.
+replicaCount: 2
+
+image:
+  repository: image-registry.openshift-image-registry.svc:5000/orion/orion-pulse
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext: {}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+terminationGracePeriodSeconds: 30
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3626
+  opsPort: 9090
+
+route:
+  enabled: true
+  host: ""
+  path: /
+  annotations: {}
+  tls:
+    enabled: true
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: orion-pulse.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi
+
+# Settings that are not secret. Empty values are left out of the ConfigMap.
+config:
+  PULSE_AUTH_MODE: ldap
+  PULSE_LDAP_URL: "ldaps://nam.nsroot.net:3269"
+  PULSE_LDAP_BASE_DN: "DC=nsroot,DC=net"
+  PULSE_LDAP_SERVICE_DN: ""
+  PULSE_LDAP_DOMAIN_SUFFIX: "nsroot.net"
+  PULSE_LDAP_TLS_VERIFY: "false"
+  PULSE_LDAP_CA_FILE: ""
+
+  PULSE_ADMINS: "pp58386"
+  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
+  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
+  PULSE_ROLE_VIEWER_GROUPS: ""
+
+  PULSE_ENVIRONMENT: prod
+  PULSE_TIMEZONE: America/Chicago
+  PULSE_DIGEST_HOUR: ""
+  PULSE_PUBLIC_URL: ""
+  PULSE_HOST_ALLOWLIST: ""
+
+  PULSE_MAIL_TRANSPORTS: api
+  NOTIFICATION_MAIL_URL: ""
+  NOTIFICATION_MAIL_PATH: /send-mail/v3
+  NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
+  NOTIFICATION_GREETING: Hello
+
+  POSTGRES_DATABASE: orion_dev_metadata
+  POSTGRES_SCHEMA: orion_pulse
+  DATABASE_SSL: no-verify
+  POSTGRES_SSL_CHECK_IDENTITY: "false"
+  POSTGRES_SSL_VERIFY: "false"
+  POSTGRES_SSL_CA_FILE: ""
+  POSTGRES_SET_ROLE: ""
+
+  PULSE_LOG_FORMAT: pretty
+  PULSE_LOG_LEVEL: ""
+
+# Corporate CA bundle: name a ConfigMap that holds it; it is mounted at /etc/orion-pulse/ca and
+# trusted for APIs and mail. Point PULSE_LDAP_CA_FILE / POSTGRES_SSL_CA_FILE at files in that folder.
+corpCa:
+  configMapName: ""
+  key: ca-bundle.pem
+
+# Fill these in the cluster or pass them with --set; never commit real passwords.
+secret:
+  create: true
+  existingSecret: ""
+  data:
+    PULSE_LDAP_SERVICE_PASSWORD: ""
+    NOTIFICATION_EMAIL_USERNAME: ""
+    NOTIFICATION_EMAIL_PASSWORD: ""
+    POSTGRES_HOSTNAME: ""
+    POSTGRES_PORT: ""
+    POSTGRES_USER: ""
+    POSTGRES_PASSWORD: ""
+    PULSE_METRICS_TOKEN: ""
+
+probes:
+  startup:
+    path: /healthz
+    periodSeconds: 5
+    failureThreshold: 36
+  liveness:
+    path: /healthz
+    port: ops
+    initialDelaySeconds: 10
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 60s

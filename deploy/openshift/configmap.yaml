@@ -1,0 +1,53 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orion-pulse-config
+  labels:
+    app.kubernetes.io/name: orion-pulse
+data:
+  # sign-in
+  PULSE_AUTH_MODE: ldap
+  PULSE_LDAP_URL: "ldaps://nam.nsroot.net:3269"
+  PULSE_LDAP_BASE_DN: "DC=nsroot,DC=net"
+  PULSE_LDAP_SERVICE_DN: "CN=<service account>,OU=svc_Accts,OU=<functional IDs OU>,DC=nsroot,DC=net"
+  PULSE_LDAP_DOMAIN_SUFFIX: "nsroot.net"
+  PULSE_LDAP_TLS_VERIFY: "false"             # better: keep "true" and set PULSE_LDAP_CA_FILE below
+  # PULSE_LDAP_CA_FILE: /etc/orion-pulse/ca/ca-bundle.pem
+
+  # who can do what (everyone else who signs in gets Reader)
+  PULSE_ADMINS: "pp58386"
+  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
+  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
+
+  # environment and time
+  PULSE_ENVIRONMENT: prod
+  PULSE_TIMEZONE: America/Chicago
+  # PULSE_DIGEST_HOUR: "8"                   # low-importance daily digest hour, in PULSE_TIMEZONE
+  # PULSE_PUBLIC_URL: https://<route host>   # optional: adds a dashboard link to alert emails
+
+  # APIs Pulse may call: replace with your real API hosts (or remove to allow whatever is listed in Settings)
+  PULSE_HOST_ALLOWLIST: "api.example.internal,*.services.example.internal"
+
+  # mail
+  PULSE_MAIL_TRANSPORTS: api
+  NOTIFICATION_MAIL_URL: "https://notification-dispatcher-cti-svcs-orion-<id>.apps.<cluster-domain>"
+  NOTIFICATION_MAIL_PATH: /send-mail/v3
+  NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
+  NOTIFICATION_GREETING: Hello
+
+  # database (host, port, user and password are in the Secret)
+  POSTGRES_DATABASE: orion_dev_metadata
+  POSTGRES_SCHEMA: orion_pulse               # Pulse's own schema; never share another application's schema
+  DATABASE_SSL: no-verify
+  POSTGRES_SSL_CHECK_IDENTITY: "false"
+  POSTGRES_SSL_VERIFY: "false"
+  # POSTGRES_SSL_CA_FILE: /etc/orion-pulse/ca/db-ca.pem
+  # POSTGRES_SET_ROLE: <owner role>
+
+  # logs: json suits log collectors; pretty is easier to read in the pod log
+  PULSE_LOG_FORMAT: pretty
+  # PULSE_LOG_LEVEL: info
+
+  # outbound trust for APIs and mail (mount your CA bundle, see deployment.yaml)
+  # PULSE_CA_FILE: /etc/orion-pulse/ca/ca-bundle.pem
+  # NODE_EXTRA_CA_CERTS: /etc/orion-pulse/ca/ca-bundle.pem

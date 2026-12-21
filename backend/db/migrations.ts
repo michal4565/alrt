@@ -164,7 +164,29 @@ CREATE TABLE app_settings (
   },
 ];
 
+/**
+ * Refuses to start in a schema that already holds another application's tables: creating or
+ * altering tables there could damage that application's data. An empty schema, or one that Pulse
+ * created, is fine.
+ */
+export async function assertOwnSchema(db: Db): Promise<void> {
+  const where = await db.get<{ s: string }>('SELECT current_schema() AS s');
+  const schema = where?.s ?? '(none)';
+  const tables = (await db.all<{ t: string }>('SELECT table_name AS t FROM information_schema.tables WHERE table_schema = current_schema()')).map((r) => r.t);
+  if (!tables.filter((t) => t !== 'schema_migrations').length) return;
+  const ours = new Set(MIGRATIONS.map((m) => m.id));
+  const applied = tables.includes('schema_migrations')
+    ? (await db.all<{ id: string }>('SELECT id FROM schema_migrations').catch(() => [] as { id: string }[])).map((r) => r.id)
+    : [];
+  if (applied.some((id) => ours.has(id))) return;
+  throw new Error(
+    `refusing to start: schema "${schema}" already holds ${tables.length} table(s) from another application ` +
+      `(for example ${tables.slice(0, 3).join(', ')}). Give Orion Pulse its own schema with POSTGRES_SCHEMA, for example orion_pulse.`,
+  );
+}
+
 export async function migrate(db: Db, now = Date.now()): Promise<string[]> {
+  await assertOwnSchema(db);
   await db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)');
   return db.tx(async (t) => {
     // Serialize concurrent migrators (overlapping deployments).

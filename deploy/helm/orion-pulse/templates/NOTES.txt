@@ -1,0 +1,22 @@
+Orion Pulse {{ .Chart.AppVersion }} has been deployed as "{{ include "pulse.fullname" . }}".
+
+{{- if .Values.route.enabled }}
+
+Open the dashboard:
+  oc get route {{ include "pulse.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath='https://{.spec.host}{"\n"}'
+{{- else if .Values.ingress.enabled }}
+
+Open the dashboard at the Ingress host(s):
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+
+No external route is enabled. Reach it with a port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "pulse.fullname" . }} 8080:{{ .Values.service.port }}
+  → http://localhost:8080
+{{- end }}
+
+Health:      GET /healthz  (scheduler: /healthz/scheduler, database: /readyz)
+Metrics:     port {{ .Values.service.opsPort }} /metrics with "Authorization: Bearer <PULSE_METRICS_TOKEN>"
+Sign-in:     {{ default "ldap" .Values.config.PULSE_AUTH_MODE }}. Fill the empty values of the Secret before first use.

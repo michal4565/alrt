@@ -1,0 +1,11 @@
+apiVersion: v2
+name: orion-pulse
+description: Orion Pulse – monitors internal and external APIs and emails the right team when one fails.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - monitoring
+  - api
+  - alerting
+  - orion

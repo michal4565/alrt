@@ -110,7 +110,7 @@ Create a `.env` file in the repository folder; it is ignored by git. `.env.examp
 | `PULSE_PORT` | 3626 | Dashboard and API port |
 | `PULSE_MOCK_PORT` | 3627 | Mock API port. If you change it, change the URLs in `backend/mock/local.env` too |
 | `PULSE_EMBEDDED_DB_DIR` | data/pgdata | Folder of the embedded PostgreSQL database |
-| `PULSE_DB_URL` | not set | Use a PostgreSQL server instead of the embedded database |
+| `POSTGRES_HOSTNAME` (with `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA`) | not set | Use a PostgreSQL server instead of the embedded database |
 | `PULSE_LOCAL_ROLE` | admin | reader, editor or admin |
 | `PULSE_DEMO_CONTROLS` | true | Hides the Demo page when set to `false` |
 | `PULSE_LOG_LEVEL` | info | `debug`, `info`, `warn` or `error` |

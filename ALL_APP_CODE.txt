@@ -1,25 +1,2640 @@
-/backend/config/environment.ts
-/** Accept the standard platform names for the database, port and logging.
- * Explicit Pulse settings take precedence. Never log the resolved environment. */
-export function applicationEnv(input: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const env = { ...input };
-  const aliases: Record<string, string> = {
-    PULSE_DB_URL: 'DATABASE_URL',
-    PULSE_DB_PASSWORD: 'POSTGRES_PASSWORD',
-    PULSE_LOG_LEVEL: 'LOG_LEVEL',
-    PULSE_PORT: 'PORT',
-    PULSE_MAIL_DRY_RUN: 'MAIL_DRY_RUN',
-  };
-  for (const [key, alias] of Object.entries(aliases)) {
-    if (env[key] !== undefined || env[key + '_FILE']) continue;
-    if (env[alias] !== undefined) env[key] = env[alias];
-    if (env[alias + '_FILE']) env[key + '_FILE'] = env[alias + '_FILE'];
+/.dockerignore
+**
+!package.json
+!package-lock.json
+!tsconfig.server.json
+!tsconfig.ui.json
+!vite.config.ts
+!backend/
+!backend/**/*.ts
+!frontend/
+!frontend/**/*.ts
+!frontend/**/*.tsx
+!frontend/**/*.css
+!frontend/index.html
+!frontend/public/theme-boot.js
+**/.*
+**/.*/**
+**/node_modules/**
+**/*.map
+ALL_APP_CODE.txt
+recreate-app.sh
+.handoff-state*.json
+deploy/
+
+/.env.example
+# Copy to .env (gitignored) for local overrides. Real process environment variables win over this file.
+# Local mode needs nothing here: npm start uses backend/mock/local.env (loopback mock only).
+# PULSE_PORT=3626
+# PULSE_MOCK_PORT=3627
+# PULSE_EMBEDDED_DB_DIR=data/pgdata   # embedded PostgreSQL used when no database server is set (local mode only)
+# Use a PostgreSQL server instead of the embedded database (see docs/ENVIRONMENT.md, Database):
+# POSTGRES_HOSTNAME=db.example.internal
+# POSTGRES_PORT=5432
+# POSTGRES_DATABASE=pulse
+# POSTGRES_USER=pulse_app
+# POSTGRES_PASSWORD=
+# POSTGRES_SCHEMA=orion_pulse   # Pulse's own schema; never another application's
+# DATABASE_SSL=require          # or no-verify
+# PULSE_HOST_ALLOWLIST=*.example.internal   # optional outer limit; the allowed hosts edited in the UI can only narrow it
+# PULSE_AUTH_MODE=local
+# PULSE_LOCAL_ROLE=admin
+# Choose reader, editor or admin. For real LDAP use PULSE_AUTH_MODE=ldap and see docs/ENVIRONMENT.md.
+# PULSE_TIMEZONE=America/Chicago   # zone for alert emails and the daily digest; the dashboard always uses the viewer's own zone
+# PULSE_LOG_LEVEL=info
+# PULSE_DEMO_CONTROLS=true
+
+/README.md
+# Orion Pulse
+
+Orion Pulse watches the APIs that the Orion developer portal depends on, internal and external, and emails the right people when one of them breaks. It probes each dependency on a schedule, keeps a history of every check, opens and resolves incidents with a policy for each importance level, and sends one message per state change rather than one per failed probe.
+
+Everything is managed from the dashboard:
+
+- **Monitors.** Add, edit, duplicate, pause, resume and delete monitors. Change how often each one runs. Test a definition before saving it.
+- **Alerting.** Edit the policy for each importance level (critical, high, medium, low): how often to check, when to open an incident, how often to remind, when to escalate. Routing rules add recipients for monitors that match an importance, scope, service, cluster or tag. Contact points are named lists of email addresses. Silences and maintenance windows mute alerts for a while.
+- **Incidents.** Acknowledge, add notes, close with a reason, and record the root cause, resolution and who fixed it. Every email is kept with its recipients and delivery result.
+- **Reports.** Availability, downtime, mean time to acknowledge and recover, incidents and email activity by monitor, importance and scope, with CSV export.
+- **Settings.** Owner teams, authentication profiles (secret names only), allowed hosts, email delivery, YAML import and export, configuration history and the audit log.
+- **Themes.** Light, dark, or follow the operating system; the choice is remembered per browser.
+
+All data, including the configuration, lives in PostgreSQL. Every configuration change is validated against the whole configuration, versioned, audited and applied without a restart.
+
+It runs as a single Node.js service on port **3626**. That service serves the dashboard, a versioned REST API (`/api/v1`), the scheduler and the notification worker. There are two ways to run it:
+
+| Mode | Database | Mail | Identity | Used for |
+|---|---|---|---|---|
+| `local` | Embedded PostgreSQL (PGlite) in `data/pgdata`, or a PostgreSQL server if `POSTGRES_HOSTNAME` (or `PULSE_DB_URL`) is set | Captured to the database and `data/mail/*.eml` | Fixed local role | Windows workstation, demos, development |
+| `production` | PostgreSQL server | SMTP or HTTP mail delivery | Trusted proxy, OIDC or LDAP | Container |
+
+## Quick start (Windows, PowerShell)
+
+```powershell
+npm ci
+npm start
+```
+
+Open http://127.0.0.1:3626. Local mode starts a loopback mock of every monitored API on port 3627. It starts an embedded PostgreSQL database in `data/pgdata`, applies migrations, loads the sample catalog into the database on first start, and captures email instead of sending it. It needs no Docker, cluster, credentials or network access. History and configuration are kept in `data/` between restarts. The **Demo controls** page lets you break and repair individual mock APIs to watch incidents open, escalate and recover. For details see [docs/QUICKSTART-WINDOWS.md](docs/QUICKSTART-WINDOWS.md).
+
+Local access defaults to Administrator. Test Reader or Editor access or enable real LDAP using the [sign-in instructions](docs/QUICKSTART-WINDOWS.md#test-without-ldap). See [production environment variables](docs/ENVIRONMENT.md) for the container.
+
+See [Connect and maintain API monitors](docs/API-MONITORS.md) for GET, POST, JSON assertions, authentication and troubleshooting.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `npm start` | Build and start in local mode |
+| `npm run start:prod` | Start the built service (`dist/`). Settings come only from the environment |
+| `npm run validate -- [--catalog f] [--overlay f] [--env-file f]` | Check a catalog, overlay and env file. Sends no requests |
+| `npm run schema` | Regenerate `docs/catalog.schema.json` |
+| `npm test` | Run the full test suite: deterministic clock, in-process mock, embedded PostgreSQL |
+| `npm run licenses` | List the licence of every installed package (`-- --prod` for runtime only) |
+| `npm run typecheck` | Type-check server and UI |
+| `npm run build` | Compile server (`dist/server`) and UI (`dist/ui`) |
+| `npm run all-code` | Write `ALL_APP_CODE.txt` with the files changed since the last hand-over (see below) |
+
+### Carrying changes to another laptop
+
+`node scripts/build-all-code.mjs` writes `ALL_APP_CODE.txt` with **only the files that changed since the last hand-over** (plus a list of files to delete). On the other laptop: `bash recreate-app.sh -f` (add `--prune` to delete the listed files); it prints what to run next (`npm install`, `npm run build`, restart) only when needed. `--full` writes the whole application, `--again` also includes the hand-over before the last one, `--check` lists without writing. The spreadsheet and pictures travel as base64 text at the end of the file.
+
+## Architecture
+
+The [two-stage Dockerfile](Dockerfile) builds a single service. See [Production settings](docs/ENVIRONMENT.md) for database access, authentication, mail and catalog requirements.
+
+### Data flow
+
+1. **Configuration.** The configuration (monitors, policies, routing rules, contact points, owners, authentication profiles and allowed hosts) is stored in PostgreSQL. On the very first start, Pulse initializes an empty production inventory with `PULSE_ENVIRONMENT`, or loads an explicitly supplied catalog; after that the database is the source of truth and the YAML files are used only for import and export. Every change made in the dashboard or API is validated against the whole configuration (schema and cross-field rules), saved with a version number and a history entry, audited, and applied live. Each monitor's URL is a literal base URL or the variable it names; credentials come from Secrets. A single invalid monitor is shown as misconfigured. Each applied configuration is recorded as a config revision.
+2. **Scheduling.** The scheduler holds a database lease, so only one instance probes at a time. It works out each check's next slot. Two runs of the same check never overlap. A unique `(check, kind, slot)` row prevents double-recording. Missed slots are written down as gaps and are never quietly filled.
+3. **Probing.** The probe:
+   - checks the host against the allowlist;
+   - adds authentication, using a cached OAuth2 token where configured;
+   - sends the request with TLS verification, no redirects, a deadline and a response-size limit;
+   - evaluates the declared assertions.
+   
+   The result is one sanitized reason code, such as `HTTP_5XX`, `AUTH_REJECTED`, `GRAPHQL_ERRORS` or `TIMEOUT`. Only safe transient failures are retried within the slot.
+4. **Recording.** In one transaction, Pulse stores the result and updates the check's counters. It runs the state machine. Any opening, upgrade, acknowledgement or resolution is written together with its notification jobs, each with a unique dedupe key.
+5. **Timers.** Every tick, Pulse evaluates escalation and reminder timers, staleness, suppression expiry and the low-importance digest.
+6. **Delivery.** The worker claims due jobs. It cancels any outage notice whose incident has already resolved. It tries each transport in order, skipping a transport whose own dependency check is down. A failed attempt is retried with backoff. A job that can no longer be delivered raises a monitoring fault, which is shown on the dashboard and counted in metrics.
+7. **Reading.** The dashboard and API read the same tables. A retention job rolls raw results into hourly aggregates after 30 days and deletes history after 365 days. Incidents that are still open are never deleted.
+
+More detail, including the trade-offs, is in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Assumptions
+
+- **The database owns the configuration.** The YAML catalog seeds an empty database only. Later edits to `catalog.yaml` have no effect until they are imported (Settings → Import and export, or `POST /api/v1/config/import`). Export the configuration to keep a reviewed copy in Git.
+- **Inventory keys are aliases, not contracts.** The configuration keys from the Orion inventory, such as `DRIFT_API` and `MAIL_API`, name the variable that holds each URL. The request paths, GraphQL queries, fixtures and assertions in `backend/mock/catalog.yaml` are placeholders that match the local mock. Before a check is enabled outside the demo, its owning team must confirm the operation.
+- **Importance levels are proposals.** Values marked `# proposed` in the catalog still need a review with each owner.
+- **Mail uses an SMTP relay.** It is independent of the monitored Notification Dispatcher. The dispatcher can be added as a fallback transport. When its own check is down, Pulse skips it, so it can never be used to report its own outage.
+- **Two checks stay disabled.** `SEND_TO_ONEAPPROVAL_URL` and `ORION_ENV_GW_ENDPOINT` cause side effects in the real world. They stay disabled until their owners document a dry-run or read-only status operation.
+- **No fallback between environments or clusters.** Every check reads one URL variable. If that variable is missing, the check is marked misconfigured. Pulse never borrows another environment's or cluster's URL.
+- **One active scheduler.** Run a single active instance. The database lease also guards against two pods probing at once during a disruption. Section 2 of [ARCHITECTURE](docs/ARCHITECTURE.md) explains why this design trades a short gap for simplicity.
+- **Times are UTC.** Times in email, the API and CSV exports are UTC. The dashboard shows UTC and a relative time.
+
+## Repository layout
+
+```
+orion-pulse/
+├─ backend/
+│  ├─ main.ts, pulse.ts          Process entry and composition root
+│  ├─ config/                    Schema, overlay merge, validation, configuration store, secrets, settings
+│  ├─ db/                        PostgreSQL adapter (server or embedded) and migrations
+│  ├─ probe/                     HTTP client, auth (incl. OAuth2 cache), assertions, reason codes
+│  ├─ engine/                    State machine, incident service, suppressions, audit
+│  ├─ notify/                    Templates, transports (capture, SMTP, HTTP), delivery worker
+│  ├─ scheduler/                 Slot scheduler and leader lease
+│  ├─ stats/                     p95, availability, coverage, retention
+│  ├─ routes/                    Express route paths, HTTP verbs and role requirements
+│  ├─ controllers/               Named handlers for each route group
+│  ├─ middleware/                Authentication and role checks
+│  ├─ http/                      API context, response conversion and error helpers
+│  ├─ util/log.ts                Caller-aware terminal and JSON logging
+│  ├─ mock/                      Loopback mock of every monitored API (local mode, tests)
+│  └─ cli/                       validate, schema
+├─ frontend/
+│  ├─ main.tsx, App.tsx          React entry, application shell and page selection
+│  ├─ layout/                    Sidebar, theme controls and top bar
+│  ├─ pages/                     Screen-level components
+│  ├─ components/dashboard/      Activity and performance charts, metric calculations
+│  ├─ components/                Forms, status, charts, dialogs and layout elements
+│  ├─ hooks/                     Routing and theme state
+│  ├─ services/                  HTTP client, polling and connection state
+│  └─ styles/                    Shared and dashboard styles
+├─ test/                         Vitest suites (acceptance, behaviours, management, probe, catalog, security, postgres)
+├─ docs/                         Architecture, API, quick start, runtime settings, runbook, email examples
+├─ Dockerfile                    Two-stage build and non-root Node runtime
+└─ package.json / package-lock.json
+```
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [docs/QUICKSTART-WINDOWS.md](docs/QUICKSTART-WINDOWS.md) | Local install, demo walkthrough, troubleshooting |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Components, data model, state machine, availability trade-offs, volume |
+| [docs/API.md](docs/API.md) | REST API reference and roles |
+| [docs/ENVIRONMENT.md](docs/ENVIRONMENT.md) | Production environment variables, secrets, catalog and logging |
+| [docs/RUNBOOK.md](docs/RUNBOOK.md) | Operating Pulse: onboarding checks, handling incidents, silences, delivery faults |
+| [docs/EMAIL-EXAMPLES.md](docs/EMAIL-EXAMPLES.md) | Open, escalation, recovery and closed messages |
+
+## Licence of dependencies
+
+All runtime and development dependencies are free and open source under permissive licences: MIT, ISC, Apache-2.0, BSD and similar. The Geist and Geist Mono fonts are bundled with the dashboard under the SIL Open Font Licence 1.1; the dashboard loads nothing from the internet. Run `npm run licenses` for the dependency report.
+
+/backend/config/settings.ts
+import { applicationEnv } from './environment.js';
+import { existsSync, readFileSync } from 'node:fs';
+import type { Mode } from './catalog.js';
+import { resolveSecret } from './secrets.js';
+import { resolveTimeZone } from '../util/time.js';
+
+/**
+ * Process settings. Precedence (highest first):
+ *   1. real process environment (OpenShift ConfigMap/Secret env, PowerShell $env:)
+ *   2. .env in the working directory (gitignored, local developer overrides)
+ *   3. backend/mock/local.env (committed loopback demo values; local mode only)
+ *   4. built-in defaults below
+ */
+
+export function parseEnvFile(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$/.exec(line);
+    if (!m || line.trim().startsWith('#')) continue;
+    let v = m[2];
+    if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
+    else v = v.replace(/\s+#.*$/, '');
+    out[m[1]] = v;
   }
-  if (!env.PULSE_AUTH_MODE && (env.PULSE_LDAP_URL || env.PULSE_LDAP_MOCK_USERS)) {
-    env.PULSE_AUTH_MODE = 'ldap';
-  }
-  return env;
+  return out;
 }
+
+/** Builds the effective environment without mutating process.env. */
+export function buildEnv(base: NodeJS.ProcessEnv, files: string[]): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = {};
+  for (const f of files) {
+    if (existsSync(f)) Object.assign(merged, parseEnvFile(readFileSync(f, 'utf8')));
+  }
+  return { ...merged, ...base };
+}
+
+export type AuthMode = 'local' | 'ldap' | 'proxy' | 'oidc';
+
+/** Directory sign-in. Same meaning as the variables of the other internal tools that sign in against the directory. */
+export interface LdapSettings {
+  url?: string;
+  baseDn?: string;
+  /** e.g. @corp.example.com: the person binds directly as user@domain (no service account). */
+  domainSuffix: string;
+  /** Service account that searches for the person before binding as them (preferred). */
+  serviceDn?: string;
+  servicePasswordEnv: string;
+  /** e.g. CORP\\{username} or uid={username},ou=people,dc=example,dc=com */
+  bindTemplate?: string;
+  searchFilter: string;
+  tlsVerify: boolean;
+  caFile?: string;
+  timeoutMs: number;
+  /** Demo accounts id:password:role:Display Name, comma-separated. Ignored in production. */
+  mockUsers: { id: string; password: string; role: 'viewer' | 'operator' | 'admin'; name: string }[];
+  /** User IDs or emails that are always administrators (bootstrap). */
+  adminUsers: string[];
+  /** Role for a person in no configured group; empty means such people are refused. */
+  defaultRole: 'viewer' | 'operator' | 'admin' | null;
+}
+
+export interface Settings {
+  mode: Mode;
+  host: string;
+  port: number;
+  opsPort: number | null;
+  /** Address people use to open Pulse; used for links in alert emails. Empty when not set: emails then carry no link. */
+  publicUrl: string;
+  /** Seed catalog (and overlay) loaded into the database when its configuration tables are empty. */
+  initialEnvironment?: string;
+  catalogPath: string;
+  overlayPath?: string;
+  dbUrl?: string;
+  /** PostgreSQL server details beyond the connection address. */
+  database: DatabaseSettings;
+  /** Embedded PostgreSQL data directory, used in local mode when PULSE_DB_URL is not set. */
+  embeddedDbDir: string;
+  /** Optional platform-level host allowlist; the allowlist edited in the UI can only narrow it. */
+  hostCeiling: string[];
+  secretsDir?: string;
+  auth: {
+    mode: AuthMode;
+    localRole: 'viewer' | 'operator' | 'admin';
+    proxyUserHeader: string;
+    proxyGroupsHeader: string;
+    proxySecretHeader: string;
+    proxySecretEnv: string;
+    oidcIssuer?: string;
+    oidcAudience?: string;
+    oidcJwksUrl?: string;
+    groupsClaim: string;
+    ldap: LdapSettings;
+    sessionHours: number;
+    idleMinutes: number;
+    cookieName: string;
+    viewerGroups: string[];
+    operatorGroups: string[];
+    adminGroups: string[];
+  };
+  metricsTokenEnv: string;
+  mail: {
+    transports: string[];
+    from: string;
+    smtpHost?: string;
+    smtpPort: number;
+    smtpSecure: boolean;
+    smtpRequireTls: boolean;
+    smtpUserEnv: string;
+    smtpPasswordEnv: string;
+    dispatcherUrl?: string;
+    dispatcherAuthProfile?: string;
+    dispatcherDependsOn: string[];
+    /** HTTP mail service (notification service) defaults; editable in Settings. Credentials only from the environment. */
+    apiUrl?: string;
+    apiPath: string;
+    apiAuthType: 'basic' | 'bearer' | 'none';
+    apiUserEnv: string;
+    apiPasswordEnv: string;
+    apiFormat: 'notification' | 'json';
+    greeting: string;
+    fromName: string;
+    dryRun: boolean;
+    maxAttempts: number;
+    captureDir: string;
+  };
+  caFile?: string;
+  retention: { resultsDays: number; historyDays: number };
+  gapFaultIntervals: number;
+  /** Deployment time zone for emails, the digest and "server time" (IANA name, e.g. America/Chicago). */
+  timeZone: string;
+  /** The daily low-importance digest is sent once a day from this hour, in digestZone. */
+  digest: { hour: number; zone: string };
+  manualRunCooldownMs: number;
+  demoControls: boolean;
+  mockPort: number;
+  logLevel: 'debug' | 'info' | 'warn' | 'error';
+  leaseTtlMs: number;
+  /**
+   * Optional source of real traffic per API. When prometheusUrl is unset, the dashboard shows
+   * Pulse's own check volume instead and says so.
+   */
+  usage: {
+    prometheusUrl?: string;
+    requestsQuery: string;
+    errorsQuery: string;
+    label: string;
+    tokenEnv: string;
+    sourceName: string;
+  };
+}
+
+export interface DatabaseSettings {
+  /** Schema that holds the Pulse tables (POSTGRES_SCHEMA). Created if missing. */
+  schema?: string;
+  /** Role to switch to after connecting (POSTGRES_SET_ROLE), for databases that grant rights to an owner role. */
+  setRole?: string;
+  /** DATABASE_SSL: '' (no TLS unless a CA file is given), require/true, or no-verify. */
+  sslMode: string;
+  /** POSTGRES_SSL_CA_FILE: CA certificate that signed the database server certificate. */
+  sslCaFile?: string;
+  /** POSTGRES_SSL_CHECK_IDENTITY: also check that the certificate names the host (default true). */
+  sslCheckIdentity: boolean;
+  /** POSTGRES_SSL_VERIFY: auto (default: verify, fall back with a warning), true (always verify) or false (never). */
+  sslVerify: string;
+}
+
+/**
+ * Connection address for the PostgreSQL server: PULSE_DB_URL (or DATABASE_URL), otherwise built from
+ * POSTGRES_HOSTNAME, POSTGRES_PORT, POSTGRES_DATABASE and POSTGRES_USER. The password is never put in
+ * the address; it is read separately from PULSE_DB_PASSWORD or POSTGRES_PASSWORD.
+ */
+export function databaseUrl(env: NodeJS.ProcessEnv): string | undefined {
+  if (env.PULSE_DB_URL) return env.PULSE_DB_URL;
+  const host = env.POSTGRES_HOSTNAME || env.POSTGRES_HOST;
+  if (!host) return undefined;
+  const user = encodeURIComponent(env.POSTGRES_USER || 'postgres');
+  const port = env.POSTGRES_PORT || '5432';
+  return `postgres://${user}@${host}:${port}/${encodeURIComponent(env.POSTGRES_DATABASE || 'postgres')}`;
+}
+
+const list = (v?: string) => (v ? v.split(',').map((s) => s.trim()).filter(Boolean) : []);
+const int = (v: string | undefined, d: number) => (v && /^\d+$/.test(v) ? Number(v) : d);
+const bool = (v: string | undefined, d: boolean) => (v === undefined || v === '' ? d : /^(1|true|yes|on)$/i.test(v));
+
+export class SettingsError extends Error {}
+
+/** id:password:role:Display Name, comma-separated; local demo only. */
+export function parseMockUsers(v: string | undefined): LdapSettings['mockUsers'] {
+  return list(v)
+    .map((x) => {
+      const [id = '', password = '', role = 'viewer', ...name] = x.split(':');
+      const r = role.trim() === 'editor' ? 'operator' : role.trim();
+      return { id: id.trim().toLowerCase(), password, role: (['viewer', 'operator', 'admin'].includes(r) ? r : 'viewer') as 'viewer', name: name.join(':').trim() };
+    })
+    .filter((u) => u.id && u.password);
+}
+
+/** Missing directory settings, by variable name. */
+export function ldapProblems(l: LdapSettings, env: NodeJS.ProcessEnv, secretsDir?: string): string[] {
+  const out: string[] = [];
+  if (l.mockUsers.length) return out;
+  if (!l.url) out.push('PULSE_LDAP_URL');
+  if (!l.baseDn) out.push('PULSE_LDAP_BASE_DN');
+  const pw = !!resolveSecret(l.servicePasswordEnv, env, secretsDir);
+  if (l.serviceDn || pw) {
+    if (!l.serviceDn) out.push('PULSE_LDAP_SERVICE_DN');
+    if (!pw) out.push('PULSE_LDAP_SERVICE_PASSWORD');
+  } else if (!l.domainSuffix && !l.bindTemplate) out.push('PULSE_LDAP_SERVICE_DN + PULSE_LDAP_SERVICE_PASSWORD, or PULSE_LDAP_DOMAIN_SUFFIX / PULSE_LDAP_BIND_TEMPLATE');
+  if (l.url && !/^ldaps?:\/\//i.test(l.url)) out.push('PULSE_LDAP_URL starting with ldap:// or ldaps://');
+  return out;
+}
+
+export function loadSettings(input: NodeJS.ProcessEnv): Settings {
+  const env = applicationEnv(input);
+  const mode: Mode = (env.PULSE_MODE ?? (env.NODE_ENV === 'production' ? 'production' : 'local')) as Mode;
+  if (mode !== 'local' && mode !== 'production') throw new SettingsError(`PULSE_MODE must be local or production (got ${env.PULSE_MODE})`);
+  const local = mode === 'local';
+  const port = int(env.PULSE_PORT, 3626);
+  const zone = resolveTimeZone(env.PULSE_TIMEZONE, env.TZ);
+  const defaultRole = env.PULSE_LDAP_DEFAULT_ROLE ?? (env.PULSE_AUTH_MODE === 'ldap' ? 'reader' : 'none');
+  const s: Settings = {
+    mode,
+    host: env.PULSE_HOST ?? (local ? '127.0.0.1' : '0.0.0.0'),
+    port,
+    opsPort: local ? null : int(env.PULSE_OPS_PORT, 9090),
+    publicUrl: (env.PULSE_PUBLIC_URL ?? (local ? `http://127.0.0.1:${port}` : '')).replace(/\/$/, ''),
+    initialEnvironment: !local && !env.PULSE_CATALOG && !env.PULSE_CATALOG_OVERLAY ? env.PULSE_ENVIRONMENT : undefined,
+    catalogPath: env.PULSE_CATALOG ?? (local ? 'backend/mock/catalog.yaml' : '/etc/orion-pulse/catalog.yaml'),
+    overlayPath: env.PULSE_CATALOG_OVERLAY || undefined,
+    dbUrl: databaseUrl(env),
+    database: {
+      schema: (env.POSTGRES_SCHEMA || env.DATABASE_SCHEMA || '').trim() || undefined,
+      setRole: (env.POSTGRES_SET_ROLE || '').trim() || undefined,
+      sslMode: (env.DATABASE_SSL ?? env.POSTGRES_SSL ?? '').trim(),
+      sslCaFile: (env.POSTGRES_SSL_CA_FILE || '').trim() || undefined,
+      sslCheckIdentity: bool(env.POSTGRES_SSL_CHECK_IDENTITY, true),
+      sslVerify: (env.POSTGRES_SSL_VERIFY || 'auto').trim(),
+    },
+    embeddedDbDir: env.PULSE_EMBEDDED_DB_DIR ?? 'data/pgdata',
+    hostCeiling: list(env.PULSE_HOST_ALLOWLIST),
+    secretsDir: env.PULSE_SECRETS_DIR || undefined,
+    auth: {
+      mode: (env.PULSE_AUTH_MODE ?? (local ? 'local' : '')) as AuthMode,
+      localRole: (env.PULSE_LOCAL_ROLE === 'reader' ? 'viewer' : env.PULSE_LOCAL_ROLE === 'editor' ? 'operator' : env.PULSE_LOCAL_ROLE ?? 'admin') as Settings['auth']['localRole'],
+      proxyUserHeader: (env.PULSE_PROXY_USER_HEADER ?? 'x-forwarded-user').toLowerCase(),
+      proxyGroupsHeader: (env.PULSE_PROXY_GROUPS_HEADER ?? 'x-forwarded-groups').toLowerCase(),
+      proxySecretHeader: (env.PULSE_PROXY_SECRET_HEADER ?? 'x-pulse-proxy-secret').toLowerCase(),
+      proxySecretEnv: 'PULSE_PROXY_SECRET',
+      oidcIssuer: env.PULSE_OIDC_ISSUER || undefined,
+      oidcAudience: env.PULSE_OIDC_AUDIENCE || undefined,
+      oidcJwksUrl: env.PULSE_OIDC_JWKS_URL || undefined,
+      groupsClaim: env.PULSE_OIDC_GROUPS_CLAIM ?? 'groups',
+      ldap: {
+        url: env.PULSE_LDAP_URL || undefined,
+        baseDn: env.PULSE_LDAP_BASE_DN || undefined,
+        domainSuffix: env.PULSE_LDAP_DOMAIN_SUFFIX ?? '',
+        serviceDn: env.PULSE_LDAP_SERVICE_DN || undefined,
+        servicePasswordEnv: 'PULSE_LDAP_SERVICE_PASSWORD',
+        bindTemplate: env.PULSE_LDAP_BIND_TEMPLATE || undefined,
+        searchFilter: env.PULSE_LDAP_SEARCH_FILTER || '(sAMAccountName={username})',
+        tlsVerify: bool(env.PULSE_LDAP_TLS_VERIFY, true),
+        caFile: env.PULSE_LDAP_CA_FILE || undefined,
+        timeoutMs: int(env.PULSE_LDAP_TIMEOUT_MS, 10_000),
+        mockUsers: local ? parseMockUsers(env.PULSE_LDAP_MOCK_USERS) : [],
+        adminUsers: list(env.PULSE_ADMINS).map((x) => x.toLowerCase()),
+        defaultRole: defaultRole === 'reader' || defaultRole === 'viewer' ? 'viewer' : defaultRole === 'editor' || defaultRole === 'operator' ? 'operator' : defaultRole === 'admin' ? 'admin' : null,
+      },
+      sessionHours: int(env.PULSE_SESSION_HOURS, 12),
+      idleMinutes: int(env.PULSE_IDLE_MINUTES, 120),
+      cookieName: 'pulse_session',
+      viewerGroups: list(env.PULSE_ROLE_VIEWER_GROUPS),
+      operatorGroups: list(env.PULSE_ROLE_OPERATOR_GROUPS),
+      adminGroups: list(env.PULSE_ROLE_ADMIN_GROUPS),
+    },
+    metricsTokenEnv: 'PULSE_METRICS_TOKEN',
+    mail: {
+      transports: list(env.PULSE_MAIL_TRANSPORTS ?? (local ? 'capture' : env.PULSE_MAIL_API_URL || env.NOTIFICATION_MAIL_URL ? 'api' : 'smtp')),
+      from: env.PULSE_MAIL_FROM ?? env.NOTIFICATION_DEFAULT_SENDER ?? 'orion-pulse@localhost.invalid',
+      smtpHost: env.SMTP_HOST || undefined,
+      smtpPort: int(env.SMTP_PORT, 587),
+      smtpSecure: bool(env.SMTP_SECURE, false),
+      smtpRequireTls: bool(env.SMTP_REQUIRE_TLS, true),
+      smtpUserEnv: 'SMTP_USER',
+      smtpPasswordEnv: 'SMTP_PASSWORD',
+      dispatcherUrl: env.PULSE_DISPATCHER_URL || undefined,
+      dispatcherAuthProfile: env.PULSE_DISPATCHER_AUTH_PROFILE || undefined,
+      dispatcherDependsOn: list(env.PULSE_DISPATCHER_DEPENDS_ON),
+      apiUrl: (env.PULSE_MAIL_API_URL ?? env.NOTIFICATION_MAIL_URL) || undefined,
+      apiPath: env.PULSE_MAIL_API_PATH ?? env.NOTIFICATION_MAIL_PATH ?? '/send-mail/v3',
+      apiAuthType: (['basic', 'bearer', 'none'].includes((env.PULSE_MAIL_API_AUTH_TYPE ?? env.NOTIFICATION_AUTH_TYPE ?? 'basic').toLowerCase()) ? (env.PULSE_MAIL_API_AUTH_TYPE ?? env.NOTIFICATION_AUTH_TYPE ?? 'basic').toLowerCase() : 'basic') as Settings['mail']['apiAuthType'],
+      apiUserEnv: env.PULSE_MAIL_API_USERNAME || env.PULSE_MAIL_API_USERNAME_FILE ? 'PULSE_MAIL_API_USERNAME' : 'NOTIFICATION_EMAIL_USERNAME',
+      apiPasswordEnv: env.PULSE_MAIL_API_PASSWORD || env.PULSE_MAIL_API_PASSWORD_FILE ? 'PULSE_MAIL_API_PASSWORD' : 'NOTIFICATION_EMAIL_PASSWORD',
+      apiFormat: env.PULSE_MAIL_API_FORMAT === 'json' ? 'json' : 'notification',
+      greeting: env.PULSE_MAIL_GREETING ?? env.NOTIFICATION_GREETING ?? 'Hello',
+      fromName: env.PULSE_MAIL_FROM_NAME ?? 'Orion Pulse',
+      dryRun: bool(env.PULSE_MAIL_DRY_RUN, false),
+      maxAttempts: int(env.PULSE_MAIL_MAX_ATTEMPTS, 6),
+      captureDir: env.PULSE_MAIL_CAPTURE_DIR ?? 'data/mail',
+    },
+    caFile: env.PULSE_CA_FILE || undefined,
+    retention: { resultsDays: int(env.PULSE_RETENTION_RESULTS_DAYS, 30), historyDays: int(env.PULSE_RETENTION_HISTORY_DAYS, 365) },
+    gapFaultIntervals: int(env.PULSE_GAP_FAULT_INTERVALS, 5),
+    timeZone: zone ?? 'UTC',
+    // PULSE_DIGEST_HOUR is in the deployment time zone; the older PULSE_DIGEST_HOUR_UTC is still honoured.
+    digest: env.PULSE_DIGEST_HOUR === undefined && env.PULSE_DIGEST_HOUR_UTC !== undefined
+      ? { hour: int(env.PULSE_DIGEST_HOUR_UTC, 8), zone: 'UTC' }
+      : { hour: int(env.PULSE_DIGEST_HOUR, 8), zone: zone ?? 'UTC' },
+    manualRunCooldownMs: int(env.PULSE_MANUAL_RUN_COOLDOWN_SEC, 60) * 1000,
+    demoControls: local && bool(env.PULSE_DEMO_CONTROLS, true),
+    mockPort: int(env.PULSE_MOCK_PORT, 3627),
+    logLevel: (env.PULSE_LOG_LEVEL ?? 'info') as Settings['logLevel'],
+    leaseTtlMs: int(env.PULSE_LEASE_TTL_SEC, 30) * 1000,
+    usage: {
+      prometheusUrl: env.PULSE_USAGE_PROMETHEUS_URL?.replace(/\/$/, '') || undefined,
+      requestsQuery: env.PULSE_USAGE_REQUESTS_QUERY || 'sum by (route) (rate(haproxy_backend_http_responses_total[5m]))',
+      errorsQuery: env.PULSE_USAGE_ERRORS_QUERY || 'sum by (route) (rate(haproxy_backend_http_responses_total{code="5xx"}[5m]))',
+      label: env.PULSE_USAGE_LABEL || 'route',
+      tokenEnv: 'PULSE_USAGE_TOKEN',
+      sourceName: env.PULSE_USAGE_SOURCE_NAME || 'Prometheus',
+    },
+  };
+  if (!zone) throw new SettingsError(`refusing to start:\n  - PULSE_TIMEZONE / TZ is not a known time zone (use an IANA name such as America/Chicago)`);
+  validateSettings(s, env);
+  return s;
+}
+
+/** Fails closed: production refuses to start without authentication, Postgres and a real transport. */
+export function validateSettings(s: Settings, env: NodeJS.ProcessEnv): void {
+  const errs: string[] = [];
+  if (s.mode === 'production') {
+    if (s.auth.mode === 'local' || !['ldap', 'proxy', 'oidc'].includes(s.auth.mode)) errs.push('PULSE_AUTH_MODE must be ldap, proxy or oidc in production');
+    if (s.auth.mode === 'ldap') for (const m of ldapProblems(s.auth.ldap, env, s.secretsDir)) errs.push(`LDAP sign-in needs ${m}`);
+    if (env.PULSE_LDAP_MOCK_USERS) errs.push('PULSE_LDAP_MOCK_USERS (demo accounts) is not allowed in production');
+    if (s.mail.dryRun) errs.push('PULSE_MAIL_DRY_RUN is not allowed in production: alerts would not be delivered');
+    if (s.auth.mode === 'proxy' && !env.PULSE_PROXY_SECRET && !env.PULSE_PROXY_SECRET_FILE) errs.push('PULSE_PROXY_SECRET is required for proxy authentication');
+    if (s.auth.mode === 'oidc' && (!s.auth.oidcIssuer || !s.auth.oidcAudience || !s.auth.oidcJwksUrl)) errs.push('PULSE_OIDC_ISSUER, PULSE_OIDC_AUDIENCE and PULSE_OIDC_JWKS_URL are required for oidc authentication');
+    if (!s.auth.viewerGroups.length && !s.auth.operatorGroups.length && !s.auth.adminGroups.length && !s.auth.ldap.adminUsers.length && !(s.auth.mode === 'ldap' && s.auth.ldap.defaultRole)) errs.push('at least one of PULSE_ROLE_VIEWER_GROUPS / PULSE_ROLE_OPERATOR_GROUPS / PULSE_ROLE_ADMIN_GROUPS is required');
+    if (!s.dbUrl) errs.push('a PostgreSQL server is required in production: set POSTGRES_HOSTNAME, POSTGRES_DATABASE and POSTGRES_USER (or PULSE_DB_URL)');
+    if (s.mail.transports.includes('capture')) errs.push('the capture mail transport is for local demo only');
+  }
+  if (!['local', 'ldap', 'proxy', 'oidc'].includes(s.auth.mode)) errs.push('invalid PULSE_AUTH_MODE (local, ldap, proxy or oidc)');
+  if (s.mode === 'local' && s.auth.mode === 'ldap' && !s.auth.ldap.mockUsers.length) for (const m of ldapProblems(s.auth.ldap, env, s.secretsDir)) errs.push(`LDAP sign-in needs ${m}`);
+  if (s.mail.apiUrl && !/^https?:\/\//i.test(s.mail.apiUrl)) errs.push('PULSE_MAIL_API_URL must start with http:// or https://');
+  if (s.usage.prometheusUrl) {
+    let u: URL | null = null;
+    try {
+      u = new URL(s.usage.prometheusUrl);
+    } catch {
+      errs.push('PULSE_USAGE_PROMETHEUS_URL is not a valid URL');
+    }
+    if (u && s.mode === 'production' && u.protocol !== 'https:') errs.push('PULSE_USAGE_PROMETHEUS_URL must use https in production');
+    if (u && (u.username || u.password || u.search)) errs.push('PULSE_USAGE_PROMETHEUS_URL must not contain credentials or a query string; use PULSE_USAGE_TOKEN');
+  }
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,60}$/.test(s.usage.label)) errs.push('PULSE_USAGE_LABEL must be a Prometheus label name');
+  if ((s.auth.mode === 'local' || s.auth.ldap.mockUsers.length) && !['127.0.0.1', '::1'].includes(s.host)) errs.push('Local sign-in requires a loopback PULSE_HOST');
+  if (s.auth.ldap.mockUsers.length && s.auth.ldap.url) errs.push('Remove PULSE_LDAP_MOCK_USERS when configuring a real directory');
+  if (s.database.schema && !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s.database.schema)) errs.push('POSTGRES_SCHEMA must be a plain schema name (letters, digits, underscore)');
+  if (s.database.setRole && !/^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/.test(s.database.setRole)) errs.push('POSTGRES_SET_ROLE is not a valid role name');
+  if (s.publicUrl && !/^https?:\/\/[^\s]+$/i.test(s.publicUrl)) errs.push('PULSE_PUBLIC_URL must start with http:// or https://');
+  if (s.digest.hour < 0 || s.digest.hour > 23) errs.push('PULSE_DIGEST_HOUR must be 0-23');
+  if (!['viewer', 'operator', 'admin'].includes(s.auth.localRole)) errs.push('PULSE_LOCAL_ROLE must be reader, editor or admin (viewer and operator also accepted)');
+  for (const t of s.mail.transports) if (!['smtp', 'api', 'dispatcher', 'capture'].includes(t)) errs.push(`unknown mail transport "${t}"`);
+  if (errs.length) throw new SettingsError(`refusing to start:\n  - ${errs.join('\n  - ')}`);
+}
+
+/backend/controllers/access.ts
+import { editableEvents, previewAlert, validateText } from '../notify/alertText.js';
+import type { NotifyEvent } from '../notify/templates.js';
+import type { Request } from 'express';
+import { publicUser, ROLE_LABEL, type UserRole } from '../auth/users.js';
+import { audit } from '../engine/support.js';
+import { EMAIL_RE, MailSettingsError, fromHeader } from '../notify/mailSettings.js';
+import type { Transport } from '../notify/transports.js';
+import { sanitizeText } from '../util/sanitize.js';
+import { zonedText } from '../util/time.js';
+import { HttpError, wrap, type ApiContext } from '../http/shared.js';
+
+const ROLES: UserRole[] = ['viewer', 'operator', 'admin'];
+
+export function createAccessController(ctx: ApiContext) {
+  const { db, clock, settings } = ctx;
+  const auditReq = (req: Request, action: string, target: string | null, detail: Record<string, unknown>) => audit(db, clock.now(), req.actor!, action, target, detail, req.correlationId);
+
+  // ------------------------------------------------------------------ people
+  const listUsers = wrap(async function listUsers(_req, res) {
+    const now = clock.now();
+    const sessions = await ctx.users.activeSessions(now);
+    res.json({
+      items: (await ctx.users.list()).map(publicUser),
+      sessions: sessions.map((s) => ({ id: s.id, username: s.username, createdAt: new Date(Number(s.created_at)).toISOString(), lastSeenAt: new Date(Number(s.last_seen_at)).toISOString(), ip: s.ip, via: s.via })),
+      roles: ROLE_LABEL,
+      mode: settings.auth.mode,
+      groups: { admin: settings.auth.adminGroups, operator: settings.auth.operatorGroups, viewer: settings.auth.viewerGroups },
+      bootstrapAdmins: settings.auth.ldap.adminUsers,
+      defaultRole: settings.auth.ldap.defaultRole,
+    });
+  });
+
+  const userBody = (b: Record<string, unknown>) => {
+    const email = b.email === undefined ? undefined : b.email === null || b.email === '' ? null : String(b.email).trim().toLowerCase();
+    if (email && !EMAIL_RE.test(email)) throw new HttpError(400, `"${email}" is not a valid email address`);
+    const name = b.name === undefined ? undefined : b.name === null ? null : sanitizeText(String(b.name), 120) || null;
+    const note = b.note === undefined ? undefined : b.note === null ? null : sanitizeText(String(b.note), 300) || null;
+    return { email, name, note };
+  };
+
+  const createUser = wrap(async function createUser(req, res) {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const username = String(b.username ?? '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(username)) throw new HttpError(400, 'enter the directory user ID (letters, numbers, dot, dash, underscore)');
+    const role = String(b.role ?? 'viewer') as UserRole;
+    if (!ROLES.includes(role)) throw new HttpError(400, 'choose Reader, Editor or Administrator');
+    const { email, name, note } = userBody(b);
+    try {
+      const u = await ctx.users.add({ username, email, name, role, note }, req.actor!.id, clock.now());
+      await auditReq(req, 'user.add', username, { role });
+      res.status(201).json(publicUser(u));
+    } catch (e) {
+      throw new HttpError(409, (e as Error).message);
+    }
+  });
+
+  const updateUser = wrap(async function updateUser(req, res) {
+    const username = String(req.params.username).toLowerCase();
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const self = username === req.actor!.id.toLowerCase();
+    const patch: Parameters<typeof ctx.users.update>[1] = userBody(b);
+    if (b.roleOverride !== undefined) {
+      if (b.roleOverride !== null && !ROLES.includes(b.roleOverride as UserRole)) throw new HttpError(400, 'choose Reader, Editor or Administrator');
+      if (self && b.roleOverride !== 'admin') throw new HttpError(400, 'you cannot lower your own access; ask another administrator');
+      patch.roleOverride = b.roleOverride as UserRole | null;
+    }
+    if (b.disabled !== undefined) {
+      if (self && b.disabled) throw new HttpError(400, 'you cannot turn off your own access');
+      patch.disabled = !!b.disabled;
+    }
+    const before = await ctx.users.byUsername(username);
+    if (!before) throw new HttpError(404, 'unknown user');
+    const u = await ctx.users.update(username, patch);
+    if (patch.disabled || (patch.roleOverride !== undefined && patch.roleOverride !== before.role_override)) await ctx.users.endAll(u.id, 'access changed', clock.now());
+    await auditReq(req, 'user.update', username, { roleOverride: patch.roleOverride, disabled: patch.disabled, email: patch.email === undefined ? undefined : 'changed' });
+    res.json(publicUser(u));
+  });
+
+  const deleteUser = wrap(async function deleteUser(req, res) {
+    const username = String(req.params.username).toLowerCase();
+    if (username === req.actor!.id.toLowerCase()) throw new HttpError(400, 'you cannot remove yourself');
+    try {
+      await ctx.users.remove(username, clock.now());
+    } catch {
+      throw new HttpError(404, 'unknown user');
+    }
+    await auditReq(req, 'user.remove', username, {});
+    res.json({ ok: true });
+  });
+
+  const signOutUser = wrap(async function signOutUser(req, res) {
+    const u = await ctx.users.byUsername(String(req.params.username));
+    if (!u) throw new HttpError(404, 'unknown user');
+    const n = await ctx.users.endAll(u.id, `signed out by ${req.actor!.id}`, clock.now());
+    await auditReq(req, 'user.sign_out', u.username, { sessions: n });
+    res.json({ ended: n });
+  });
+
+  // ------------------------------------------------------------------ email delivery
+  const mailSettings = wrap(async function mailSettings(_req, res) {
+    res.json(await ctx.mail.settings.status(ctx.worker.transportNames()));
+  });
+
+  const previewMail = wrap(async function previewMail(req, res) {
+    const event = String(req.body?.event);
+    if (!editableEvents.includes(event)) throw new HttpError(422,'Choose an incident event.');
+    try {
+      res.json(previewAlert(event as NotifyEvent,validateText(req.body?.templates),clock.now(),settings.publicUrl,settings.timeZone));
+    } catch (e) {
+      if (e instanceof MailSettingsError) throw new HttpError(422,e.message);
+      throw e;
+    }
+  });
+
+  const updateMail = wrap(async function updateMail(req, res) {
+    const b = (req.body ?? {}) as { config?: unknown; ifVersion?: unknown };
+    try {
+      const saved = await ctx.mail.settings.save(b.config, typeof b.ifVersion === 'number' ? b.ifVersion : undefined, req.actor!.id, clock.now());
+      const problems = await ctx.mail.apply();
+      await auditReq(req, 'mail.settings.update', 'mail', { transports: saved.config.transports.join(','), dryRun: saved.config.dryRun, from: saved.config.fromAddress, smtpHost: saved.config.smtp.host, apiUrl: saved.config.api.url, version: saved.version });
+      res.json({ ...(await ctx.mail.settings.status(ctx.worker.transportNames())), applied: problems });
+    } catch (e) {
+      if (e instanceof MailSettingsError) throw new HttpError(e.message === 'conflict' ? 409 : 422, e.message === 'conflict' ? 'someone else changed the email settings; reload and try again' : e.message);
+      throw e;
+    }
+  });
+
+  const resetMail = wrap(async function resetMail(req, res) {
+    await ctx.mail.settings.reset();
+    await ctx.mail.apply();
+    await auditReq(req, 'mail.settings.reset', 'mail', {});
+    res.json(await ctx.mail.settings.status(ctx.worker.transportNames()));
+  });
+
+  const testLimiter = new Map<string, number[]>();
+  const limited = (id: string) => {
+    const now = clock.now();
+    const recent = (testLimiter.get(id) ?? []).filter((t) => now - t < 60_000);
+    if (recent.length >= 5) throw new HttpError(429, 'at most 5 email tests per minute');
+    testLimiter.set(id, [...recent, now]);
+  };
+
+  /** Checks each way of sending without sending a message: SMTP handshake, or a GET to the mail service. */
+  const verifyMail = wrap(async function verifyMail(req, res) {
+    limited(req.actor!.id);
+    const { config } = await ctx.mail.settings.load();
+    const built = ctx.mail.settings.build(config, { db, catalog: ctx.catalog(), now: () => clock.now(), ca: ctx.probe.ca });
+    const results: { transport: string; ok: boolean; message: string }[] = built.errors.map((e) => ({ transport: e.split(':')[0], ok: false, message: e }));
+    for (const t of built.transports) {
+      const v = (t as Transport & { verify?: () => Promise<string> }).verify;
+      if (!v) {
+        results.push({ transport: t.name, ok: true, message: t.name === 'capture' ? 'messages are kept on this computer (local demo)' : 'nothing to check' });
+        continue;
+      }
+      try {
+        results.push({ transport: t.name, ok: true, message: await v.call(t) });
+      } catch (e) {
+        results.push({ transport: t.name, ok: false, message: sanitizeText((e as Error).message || (e as { code?: string }).code || 'failed', 300) });
+      }
+    }
+    await auditReq(req, 'mail.verify', 'mail', { ok: results.every((r) => r.ok) });
+    res.json({ results });
+  });
+
+  /** Sends one test message through the configured ways of sending, in order, and reports what each answered. */
+  const testMail = wrap(async function testMail(req, res) {
+    limited(req.actor!.id);
+    const raw = (req.body as { to?: unknown })?.to;
+    const to = [...new Set((Array.isArray(raw) ? raw : String(raw ?? '').split(/[;,\s]+/)).map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+    if (!to.length || to.length > 5) throw new HttpError(400, 'enter one to five addresses');
+    const bad = to.find((a) => !EMAIL_RE.test(a));
+    if (bad) throw new HttpError(400, `"${bad}" is not a valid email address`);
+    const { config } = await ctx.mail.settings.load();
+    const built = ctx.mail.settings.build(config, { db, catalog: ctx.catalog(), now: () => clock.now(), ca: ctx.probe.ca });
+    const env = ctx.catalog().environment.toUpperCase();
+    const text = [
+      `This is a test message from Orion Pulse (${env}), sent by ${req.actor!.id} from Settings → Email.`,
+      '',
+      'If you can read this, alert emails can reach this address.',
+      `Sent:       ${zonedText(clock.now(), settings.timeZone)} (${new Date(clock.now()).toISOString()})`,
+      ...(settings.publicUrl ? [`Dashboard:  ${settings.publicUrl}`] : []),
+    ].join('\n');
+    const attempts: { transport: string; accepted: boolean; detail: string }[] = [];
+    for (const t of built.transports) {
+      const r = await t.send({ jobId: `test-${clock.now().toString(36)}`, from: config.fromAddress, fromHeader: fromHeader(config), to, subject: `[${env}] Orion Pulse test message`, text });
+      attempts.push({ transport: t.name, accepted: r.accepted, detail: r.detail });
+      if (r.accepted) break;
+    }
+    if (!built.transports.length) attempts.push({ transport: 'none', accepted: false, detail: built.errors.join('; ') || 'no way of sending is configured' });
+    await auditReq(req, 'mail.test', 'mail', { recipients: to.length, accepted: attempts.some((a) => a.accepted) });
+    res.json({ accepted: attempts.some((a) => a.accepted), attempts });
+  });
+
+  return { listUsers, createUser, updateUser, deleteUser, signOutUser, mailSettings, previewMail, updateMail, resetMail, verifyMail, testMail };
+}
+
+/backend/db/db.ts
+import { mkdirSync } from 'node:fs';
+import type { DatabaseSettings } from '../config/settings.js';
+import { resolveTls, type TlsChoice } from './pgSsl.js';
+
+export type Row = Record<string, unknown>;
+export type Param = string | number | boolean | null | undefined;
+
+/**
+ * Minimal async PostgreSQL interface. Production connects to a PostgreSQL server; local mode and
+ * tests use the same engine embedded in-process (PGlite), so there is one SQL dialect everywhere.
+ * SQL is written with `?` placeholders (converted to $n). Timestamps are BIGINT epoch milliseconds.
+ */
+export interface Db {
+  readonly dialect: 'postgres';
+  /** 'server' (pooled connection) or 'embedded' (in-process, single connection). */
+  readonly engine: 'server' | 'embedded';
+  all<T = Row>(sql: string, params?: Param[]): Promise<T[]>;
+  get<T = Row>(sql: string, params?: Param[]): Promise<T | undefined>;
+  /** Returns the number of affected rows. */
+  run(sql: string, params?: Param[]): Promise<number>;
+  exec(sql: string): Promise<void>;
+  /** Runs fn atomically. Inside fn, use only the passed handle. */
+  tx<T>(fn: (t: Db) => Promise<T>): Promise<T>;
+  ping(): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+function normRow(r: Row): Row {
+  const o: Row = {};
+  for (const [k, v] of Object.entries(r)) o[k] = typeof v === 'bigint' ? Number(v) : v;
+  return o;
+}
+
+function normParams(params: Param[] = []): (string | number | null)[] {
+  return params.map((p) => (p === undefined ? null : typeof p === 'boolean' ? (p ? 1 : 0) : p));
+}
+
+/** Low-level single connection used by SerialDb. */
+interface Conn {
+  all(sql: string, params: (string | number | null)[]): Promise<Row[]>;
+  run(sql: string, params: (string | number | null)[]): Promise<number>;
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+/** Serializes access to a single connection; transactions hold the lock until commit. */
+class SerialDb implements Db {
+  private queue: Promise<unknown> = Promise.resolve();
+  readonly dialect = 'postgres' as const;
+  readonly engine = 'embedded' as const;
+  constructor(private conn: Conn) {}
+  private lock<T>(fn: () => Promise<T>): Promise<T> {
+    const p = this.queue.then(fn, fn);
+    this.queue = p.then(
+      () => undefined,
+      () => undefined,
+    );
+    return p;
+  }
+  all<T = Row>(sql: string, params?: Param[]) {
+    return this.lock(async () => (await this.conn.all(sql, normParams(params))).map(normRow) as T[]);
+  }
+  async get<T = Row>(sql: string, params?: Param[]) {
+    return (await this.all<T>(sql, params))[0];
+  }
+  run(sql: string, params?: Param[]) {
+    return this.lock(() => this.conn.run(sql, normParams(params)));
+  }
+  exec(sql: string) {
+    return this.lock(() => this.conn.exec(sql));
+  }
+  tx<T>(fn: (t: Db) => Promise<T>): Promise<T> {
+    return this.lock(async () => {
+      await this.conn.exec('BEGIN');
+      try {
+        const r = await fn(new DirectDb(this.conn));
+        await this.conn.exec('COMMIT');
+        return r;
+      } catch (e) {
+        await this.conn.exec('ROLLBACK');
+        throw e;
+      }
+    });
+  }
+  async ping() {
+    try {
+      await this.all('SELECT 1 AS ok');
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  close() {
+    return this.lock(() => this.conn.close());
+  }
+}
+
+/** Handle used inside an open transaction (no locking; nested tx joins the outer one). */
+class DirectDb implements Db {
+  readonly dialect = 'postgres' as const;
+  readonly engine = 'embedded' as const;
+  constructor(private conn: Conn) {}
+  async all<T = Row>(sql: string, params?: Param[]) {
+    return (await this.conn.all(sql, normParams(params))).map(normRow) as T[];
+  }
+  async get<T = Row>(sql: string, params?: Param[]) {
+    return (await this.all<T>(sql, params))[0];
+  }
+  run(sql: string, params?: Param[]) {
+    return this.conn.run(sql, normParams(params));
+  }
+  exec(sql: string) {
+    return this.conn.exec(sql);
+  }
+  tx<T>(fn: (t: Db) => Promise<T>): Promise<T> {
+    return fn(this);
+  }
+  async ping() {
+    return true;
+  }
+  async close() {}
+}
+
+export function toPgSql(sql: string): string {
+  let i = 0;
+  return sql.replace(/\?/g, () => `$${++i}`);
+}
+
+// ---------------------------------------------------------------- PostgreSQL
+
+/** Anything with a pg-compatible query(): node-postgres Client/PoolClient or PGlite (tests). */
+export interface PgQueryable {
+  query(sql: string, params?: unknown[]): Promise<{ rows: Row[]; rowCount?: number | null; affectedRows?: number }>;
+}
+
+/** Single-connection Postgres over an embedded engine (PGlite). */
+export function pgSingle(client: PgQueryable & { close?: () => Promise<void> }): Db {
+  const conn: Conn = {
+    async all(sql, params) {
+      return (await client.query(toPgSql(sql), params)).rows;
+    },
+    async run(sql, params) {
+      const r = await client.query(toPgSql(sql), params);
+      return Number(r.rowCount ?? r.affectedRows ?? 0);
+    },
+    async exec(sql) {
+      await (client as unknown as { exec?: (s: string) => Promise<unknown> }).exec?.(sql) ?? (await client.query(sql));
+    },
+    async close() {
+      await client.close?.();
+    },
+  };
+  return new SerialDb(conn);
+}
+
+/**
+ * Embedded PostgreSQL (PGlite, WebAssembly build of PostgreSQL) persisted to a local directory.
+ * Used in local mode so a workstation needs no database server; data survives restarts.
+ */
+export async function openEmbeddedPostgres(dataDir?: string): Promise<Db> {
+  const { PGlite } = await import('@electric-sql/pglite');
+  if (dataDir) mkdirSync(dataDir, { recursive: true });
+  const pg = dataDir ? new PGlite(dataDir) : new PGlite();
+  await pg.waitReady;
+  return pgSingle(pg as unknown as PgQueryable & { close: () => Promise<void> });
+}
+
+const ident = (name: string) => `"${name.replace(/"/g, '""')}"`;
+
+export type PostgresOptions = {
+  password?: string;
+  /** Schema, role and TLS settings (POSTGRES_SCHEMA, POSTGRES_SET_ROLE, DATABASE_SSL, POSTGRES_SSL_*). */
+  database?: DatabaseSettings;
+  /** Platform CA bundle (PULSE_CA_FILE), trusted for the database when POSTGRES_SSL_CA_FILE is not set. */
+  ca?: string;
+  max?: number;
+  /** Called once with the TLS decision so it can be logged. */
+  onTls?: (tls: TlsChoice) => void;
+};
+
+/** Pooled PostgreSQL for production. Each transaction uses a dedicated pool client. */
+export async function openPostgres(url: string, opts: PostgresOptions = {}): Promise<Db> {
+  const pg = (await import('pg')).default;
+  pg.types.setTypeParser(20, (v: string) => Number(v)); // int8
+  pg.types.setTypeParser(1700, (v: string) => Number(v)); // numeric
+  const d: DatabaseSettings = opts.database ?? { sslMode: '', sslCheckIdentity: true, sslVerify: 'auto' };
+  const tls = await resolveTls(d, opts.ca, async (ssl) => {
+    const probe = new pg.Client({ connectionString: url, password: opts.password, ssl, connectionTimeoutMillis: 8000 });
+    probe.on('error', () => undefined);
+    try {
+      await probe.connect();
+    } finally {
+      await probe.end().catch(() => undefined);
+    }
+  });
+  opts.onTls?.(tls);
+  const pool = new pg.Pool({
+    connectionString: url,
+    password: opts.password,
+    max: opts.max ?? 5,
+    connectionTimeoutMillis: 8000,
+    idleTimeoutMillis: 30000,
+    keepAlive: true,
+    ssl: tls.ssl,
+  });
+  pool.on('error', () => undefined); // idle client errors surface through readiness
+  if (d.schema) {
+    // Create the schema if the account may; otherwise it must already exist (made by the DBA).
+    const c = await pool.connect();
+    try {
+      if (d.setRole) await c.query(`SET ROLE ${ident(d.setRole)}`);
+      await c.query(`CREATE SCHEMA IF NOT EXISTS ${ident(d.schema)}`).catch(() => undefined);
+    } finally {
+      c.release(true);
+    }
+  }
+  if (d.schema || d.setRole) {
+    // Every new connection switches role and schema before it serves a query (queries queue behind this).
+    const setup = [d.setRole ? `SET ROLE ${ident(d.setRole)}` : '', d.schema ? `SET search_path TO ${ident(d.schema)}` : ''].filter(Boolean).join('; ');
+    pool.on('connect', (client) => {
+      client.query(setup).catch(() => undefined);
+    });
+  }
+  const make = (q: PgQueryable): Db => {
+    const self: Db = {
+      dialect: 'postgres',
+      engine: 'server',
+      async all<T = Row>(sql: string, params?: Param[]) {
+        return (await q.query(toPgSql(sql), normParams(params))).rows.map(normRow) as T[];
+      },
+      async get<T = Row>(sql: string, params?: Param[]) {
+        return (await self.all<T>(sql, params))[0];
+      },
+      async run(sql, params) {
+        return Number((await q.query(toPgSql(sql), normParams(params))).rowCount ?? 0);
+      },
+      async exec(sql) {
+        await q.query(sql);
+      },
+      async tx<T>(fn: (t: Db) => Promise<T>): Promise<T> {
+        if (q !== (pool as unknown)) return fn(self);
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const inner = make(client as unknown as PgQueryable);
+          inner.tx = (f) => f(inner);
+          const r = await fn(inner);
+          await client.query('COMMIT');
+          return r;
+        } catch (e) {
+          await client.query('ROLLBACK').catch(() => undefined);
+          throw e;
+        } finally {
+          client.release();
+        }
+      },
+      async ping() {
+        try {
+          await q.query('SELECT 1');
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      async close() {
+        await pool.end();
+      },
+    };
+    return self;
+  };
+  return make(pool as unknown as PgQueryable);
+}
+
+/backend/db/migrations.ts
+import type { Db } from './db.js';
+
+/**
+ * Forward-only PostgreSQL migrations (server or embedded). Timestamps are BIGINT UTC epoch
+ * milliseconds. Never edit an applied migration; add a new one.
+ */
+export const MIGRATIONS: { id: string; sql: string }[] = [
+  {
+    id: '001_initial',
+    sql: `
+CREATE TABLE config_revisions (
+  id TEXT PRIMARY KEY, loaded_at BIGINT NOT NULL, environment TEXT NOT NULL,
+  check_count INTEGER NOT NULL, summary TEXT NOT NULL
+);
+CREATE TABLE check_state (
+  check_id TEXT PRIMARY KEY,
+  next_due_at BIGINT, last_slot_at BIGINT, first_seen_at BIGINT,
+  last_result_at BIGINT, last_outcome TEXT, last_reason TEXT,
+  last_success_at BIGINT, last_failure_at BIGINT, streak_started_at BIGINT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  consecutive_slow INTEGER NOT NULL DEFAULT 0,
+  consecutive_ok INTEGER NOT NULL DEFAULT 0,
+  open_incident_id TEXT, deferred_until BIGINT, last_manual_at BIGINT,
+  updated_at BIGINT NOT NULL
+);
+CREATE TABLE check_results (
+  id TEXT PRIMARY KEY, check_id TEXT NOT NULL, kind TEXT NOT NULL,
+  scheduled_at BIGINT NOT NULL, started_at BIGINT NOT NULL, duration_ms INTEGER NOT NULL,
+  outcome TEXT NOT NULL, http_status INTEGER, reason_code TEXT NOT NULL, reason_class TEXT,
+  detail TEXT, observed TEXT, attempts INTEGER NOT NULL DEFAULT 1,
+  in_maintenance INTEGER NOT NULL DEFAULT 0,
+  correlation_id TEXT NOT NULL, revision_id TEXT NOT NULL, actor TEXT
+);
+CREATE UNIQUE INDEX ux_results_slot ON check_results (check_id, kind, scheduled_at);
+CREATE INDEX ix_results_time ON check_results (scheduled_at);
+CREATE TABLE schedule_gaps (
+  id TEXT PRIMARY KEY, check_id TEXT NOT NULL, from_at BIGINT NOT NULL, to_at BIGINT NOT NULL,
+  missed INTEGER NOT NULL, reason TEXT NOT NULL, recorded_at BIGINT NOT NULL
+);
+CREATE INDEX ix_gaps_check ON schedule_gaps (check_id, from_at);
+CREATE TABLE hourly_aggregates (
+  check_id TEXT NOT NULL, hour_start BIGINT NOT NULL,
+  expected INTEGER NOT NULL, completed INTEGER NOT NULL, valid INTEGER NOT NULL,
+  slow INTEGER NOT NULL, failed INTEGER NOT NULL, errors INTEGER NOT NULL, maintenance INTEGER NOT NULL,
+  p95_ms INTEGER, avg_ms INTEGER,
+  PRIMARY KEY (check_id, hour_start)
+);
+CREATE TABLE incidents (
+  id TEXT PRIMARY KEY, check_id TEXT NOT NULL, environment TEXT NOT NULL, cluster TEXT NOT NULL,
+  service TEXT NOT NULL, operation TEXT NOT NULL, importance TEXT NOT NULL,
+  kind TEXT NOT NULL, state TEXT NOT NULL,
+  first_failure_at BIGINT NOT NULL, opened_at BIGINT NOT NULL, last_failure_at BIGINT,
+  last_success_before BIGINT,
+  acknowledged_at BIGINT, acknowledged_by TEXT, resolved_at BIGINT,
+  reason_code TEXT, reason_class TEXT, detail TEXT, expected TEXT, observed TEXT,
+  revision_id TEXT NOT NULL, notified_groups TEXT NOT NULL DEFAULT '[]',
+  open_notified INTEGER NOT NULL DEFAULT 0,
+  next_reminder_at BIGINT, escalate_at BIGINT, escalated_at BIGINT,
+  failed_checks INTEGER NOT NULL DEFAULT 0,
+  updated_at BIGINT NOT NULL
+);
+CREATE INDEX ix_incidents_check ON incidents (check_id, opened_at);
+CREATE INDEX ix_incidents_state ON incidents (state, opened_at);
+CREATE TABLE incident_events (
+  id TEXT PRIMARY KEY, incident_id TEXT NOT NULL, at BIGINT NOT NULL,
+  type TEXT NOT NULL, actor TEXT, detail TEXT
+);
+CREATE INDEX ix_incident_events ON incident_events (incident_id, at);
+CREATE TABLE notification_jobs (
+  id TEXT PRIMARY KEY, incident_id TEXT, event TEXT NOT NULL,
+  target_groups TEXT NOT NULL, recipients TEXT NOT NULL, dedupe_key TEXT NOT NULL,
+  subject TEXT NOT NULL, body TEXT NOT NULL,
+  state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL,
+  next_attempt_at BIGINT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL,
+  transport TEXT, provider_ref TEXT, accepted_at BIGINT, last_error TEXT
+);
+CREATE UNIQUE INDEX ux_jobs_dedupe ON notification_jobs (dedupe_key);
+CREATE INDEX ix_jobs_state ON notification_jobs (state, next_attempt_at);
+CREATE INDEX ix_jobs_incident ON notification_jobs (incident_id);
+CREATE TABLE delivery_attempts (
+  id TEXT PRIMARY KEY, job_id TEXT NOT NULL, attempt INTEGER NOT NULL, at BIGINT NOT NULL,
+  transport TEXT NOT NULL, outcome TEXT NOT NULL, detail TEXT, duration_ms INTEGER
+);
+CREATE INDEX ix_attempts_job ON delivery_attempts (job_id);
+CREATE TABLE suppressions (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, selector TEXT NOT NULL,
+  starts_at BIGINT NOT NULL, ends_at BIGINT NOT NULL, actor TEXT NOT NULL, reason TEXT NOT NULL,
+  created_at BIGINT NOT NULL, cancelled_at BIGINT, cancelled_by TEXT
+);
+CREATE INDEX ix_suppressions_end ON suppressions (ends_at);
+CREATE TABLE audit_events (
+  id TEXT PRIMARY KEY, at BIGINT NOT NULL, actor TEXT NOT NULL, actor_role TEXT,
+  action TEXT NOT NULL, target TEXT, detail TEXT, correlation_id TEXT
+);
+CREATE INDEX ix_audit_time ON audit_events (at);
+CREATE TABLE monitoring_faults (
+  id TEXT PRIMARY KEY, kind TEXT NOT NULL, check_id TEXT, opened_at BIGINT NOT NULL,
+  last_seen_at BIGINT NOT NULL, resolved_at BIGINT, detail TEXT
+);
+CREATE INDEX ix_faults_open ON monitoring_faults (resolved_at, kind);
+CREATE TABLE captured_mail (
+  id TEXT PRIMARY KEY, job_id TEXT NOT NULL, at BIGINT NOT NULL,
+  recipients TEXT NOT NULL, subject TEXT NOT NULL, body TEXT NOT NULL
+);
+CREATE TABLE leases (name TEXT PRIMARY KEY, holder TEXT NOT NULL, expires_at BIGINT NOT NULL);
+CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL, updated_at BIGINT NOT NULL);
+`,
+  },
+  {
+    id: '002_managed_config',
+    sql: `
+CREATE TABLE config_entities (
+  kind TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, version INTEGER NOT NULL,
+  created_at BIGINT NOT NULL, created_by TEXT NOT NULL, updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL,
+  deleted_at BIGINT, deleted_by TEXT,
+  PRIMARY KEY (kind, id)
+);
+CREATE TABLE config_history (
+  id TEXT PRIMARY KEY, at BIGINT NOT NULL, actor TEXT NOT NULL, kind TEXT NOT NULL, entity_id TEXT NOT NULL,
+  action TEXT NOT NULL, version INTEGER NOT NULL, body TEXT, note TEXT, revision_id TEXT
+);
+CREATE INDEX ix_config_history ON config_history (kind, entity_id, at);
+CREATE INDEX ix_config_history_time ON config_history (at);
+ALTER TABLE incidents ADD COLUMN scope TEXT;
+ALTER TABLE incidents ADD COLUMN owner TEXT;
+ALTER TABLE incidents ADD COLUMN resolved_by TEXT;
+ALTER TABLE incidents ADD COLUMN resolution TEXT;
+ALTER TABLE incidents ADD COLUMN root_cause TEXT;
+ALTER TABLE incidents ADD COLUMN fixed_by TEXT;
+ALTER TABLE incidents ADD COLUMN review_by TEXT;
+ALTER TABLE incidents ADD COLUMN review_at BIGINT;
+UPDATE incidents SET resolved_by = 'pulse' WHERE state = 'resolved' AND resolved_by IS NULL;
+CREATE INDEX ix_results_check_time ON check_results (check_id, kind, scheduled_at);
+CREATE INDEX ix_jobs_created ON notification_jobs (created_at);
+`,
+  },
+  {
+    id: '003_diagnostics',
+    sql: `
+ALTER TABLE check_results ADD COLUMN diagnostics TEXT;
+CREATE INDEX ix_results_outcome ON check_results (check_id, outcome, scheduled_at);
+`,
+  },
+  {
+    id: '004_access_and_settings',
+    sql: `
+CREATE TABLE users (
+  id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, email TEXT, name TEXT, source TEXT NOT NULL,
+  role TEXT, role_override TEXT, group_count INTEGER NOT NULL DEFAULT 0, disabled INTEGER NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL, created_by TEXT, last_login_at BIGINT, last_seen_at BIGINT,
+  login_count INTEGER NOT NULL DEFAULT 0, note TEXT
+);
+CREATE TABLE sessions (
+  id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, user_id TEXT NOT NULL,
+  created_at BIGINT NOT NULL, last_seen_at BIGINT NOT NULL, expires_at BIGINT NOT NULL,
+  ended_at BIGINT, end_reason TEXT, ip TEXT, user_agent TEXT, via TEXT NOT NULL
+);
+CREATE INDEX ix_sessions_user ON sessions (user_id, ended_at);
+CREATE TABLE app_settings (
+  k TEXT PRIMARY KEY, v TEXT NOT NULL, version INTEGER NOT NULL,
+  updated_at BIGINT NOT NULL, updated_by TEXT NOT NULL
+);
+`,
+  },
+];
+
+/**
+ * Refuses to start in a schema that already holds another application's tables: creating or
+ * altering tables there could damage that application's data. An empty schema, or one that Pulse
+ * created, is fine.
+ */
+export async function assertOwnSchema(db: Db): Promise<void> {
+  const where = await db.get<{ s: string }>('SELECT current_schema() AS s');
+  const schema = where?.s ?? '(none)';
+  const tables = (await db.all<{ t: string }>('SELECT table_name AS t FROM information_schema.tables WHERE table_schema = current_schema()')).map((r) => r.t);
+  if (!tables.filter((t) => t !== 'schema_migrations').length) return;
+  const ours = new Set(MIGRATIONS.map((m) => m.id));
+  const applied = tables.includes('schema_migrations')
+    ? (await db.all<{ id: string }>('SELECT id FROM schema_migrations').catch(() => [] as { id: string }[])).map((r) => r.id)
+    : [];
+  if (applied.some((id) => ours.has(id))) return;
+  throw new Error(
+    `refusing to start: schema "${schema}" already holds ${tables.length} table(s) from another application ` +
+      `(for example ${tables.slice(0, 3).join(', ')}). Give Orion Pulse its own schema with POSTGRES_SCHEMA, for example orion_pulse.`,
+  );
+}
+
+export async function migrate(db: Db, now = Date.now()): Promise<string[]> {
+  await assertOwnSchema(db);
+  await db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (id TEXT PRIMARY KEY, applied_at BIGINT NOT NULL)');
+  return db.tx(async (t) => {
+    // Serialize concurrent migrators (overlapping deployments).
+    await t.all('SELECT pg_advisory_xact_lock(4242001)');
+    const done = new Set((await t.all<{ id: string }>('SELECT id FROM schema_migrations')).map((r) => r.id));
+    const applied: string[] = [];
+    for (const m of MIGRATIONS) {
+      if (done.has(m.id)) continue;
+      for (const stmt of m.sql.split(/;\s*\n/).map((s) => s.trim()).filter(Boolean)) await t.exec(stmt);
+      await t.run('INSERT INTO schema_migrations (id, applied_at) VALUES (?, ?)', [m.id, now]);
+      applied.push(m.id);
+    }
+    return applied;
+  });
+}
+
+/backend/db/pgSsl.ts
+import { readFileSync } from 'node:fs';
+import { normalize } from 'node:path';
+import type { DatabaseSettings } from '../config/settings.js';
+
+/**
+ * TLS options for the PostgreSQL connection, from the same settings the other internal
+ * applications use:
+ *   DATABASE_SSL            '' = TLS only when a CA file is given, require/true = TLS, no-verify = TLS without checks
+ *   POSTGRES_SSL_CA_FILE    CA that signed the server certificate
+ *   POSTGRES_SSL_CHECK_IDENTITY  false = accept a certificate that names a different host
+ *   POSTGRES_SSL_VERIFY     auto (verify; if the certificate is not trusted, connect anyway and warn), true, false
+ */
+export type TlsOptions = { rejectUnauthorized: boolean; ca?: string; checkServerIdentity?: () => undefined };
+export type TlsChoice = { ssl?: TlsOptions; verified: boolean | null; reason: string };
+
+export const CERT_ERROR =
+  /self[- ]signed|unable to verify|UNABLE_TO_VERIFY|unable to get (local )?issuer|DEPTH_ZERO|CERT_[A-Z_]+|certificate (has expired|is not yet valid|chain)|hostname\/IP|Hostname\/IP does not match/i;
+
+export function verifyMode(v: string | undefined): 'true' | 'false' | 'auto' {
+  const s = String(v ?? '').trim().toLowerCase();
+  if (/^(1|true|yes|on|strict|require)$/.test(s)) return 'true';
+  if (/^(0|false|no|off|skip|insecure)$/.test(s)) return 'false';
+  return 'auto';
+}
+
+const noVerify = (mode: string) => /^no-?verify$/i.test(mode);
+const wanted = (mode: string, ca?: string) => /^(1|true|require|verify|no-?verify)$/i.test(mode) || !!ca;
+
+function readCa(file: string): string {
+  try {
+    return readFileSync(normalize(file), 'utf8');
+  } catch (e) {
+    throw new Error(`POSTGRES_SSL_CA_FILE: the file "${file}" cannot be read (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})`);
+  }
+}
+
+function options(d: DatabaseSettings, ca: string | undefined, verify: boolean): TlsOptions {
+  const o: TlsOptions = { rejectUnauthorized: verify };
+  if (ca) o.ca = ca;
+  if (!verify || !d.sslCheckIdentity) o.checkServerIdentity = () => undefined;
+  return o;
+}
+
+/**
+ * Decides the TLS options. In auto mode `probe` is called with the verifying options; when it fails
+ * only because the certificate is not trusted, the connection continues without verification and
+ * the reason is returned so it can be logged.
+ */
+export async function resolveTls(d: DatabaseSettings, fallbackCa: string | undefined, probe: (ssl: TlsOptions) => Promise<void>): Promise<TlsChoice> {
+  const ca = d.sslCaFile ? readCa(d.sslCaFile) : fallbackCa;
+  if (!wanted(d.sslMode, ca)) return { verified: null, reason: '' };
+  const how = verifyMode(d.sslVerify);
+  if (how === 'false' || noVerify(d.sslMode)) {
+    return { ssl: options(d, ca, false), verified: false, reason: how === 'false' ? 'POSTGRES_SSL_VERIFY=false' : 'DATABASE_SSL=no-verify' };
+  }
+  const strict = options(d, ca, true);
+  if (how === 'true') return { ssl: strict, verified: true, reason: '' };
+  try {
+    await probe(strict);
+    return { ssl: strict, verified: true, reason: '' };
+  } catch (e) {
+    const err = e as NodeJS.ErrnoException;
+    if (CERT_ERROR.test(`${err.code ?? ''} ${err.message ?? ''}`)) return { ssl: options(d, ca, false), verified: false, reason: String(err.message ?? err.code) };
+    return { ssl: strict, verified: true, reason: '' };
+  }
+}
+
+/backend/main.ts
+import { applicationEnv } from './config/environment.js';
+import { readFileSync } from 'node:fs';
+import http from 'node:http';
+import { resolve } from 'node:path';
+import { CatalogError } from './config/catalog.js';
+import { initialCatalog } from './config/bootstrap.js';
+import { resolveSecret } from './config/secrets.js';
+import { buildEnv, loadSettings, SettingsError } from './config/settings.js';
+import { openEmbeddedPostgres, openPostgres } from './db/db.js';
+import { createOpsApp } from './routes/app.js';
+import { MockServer } from './mock/mockServer.js';
+import { createPulse } from './pulse.js';
+import { systemClock } from './util/clock.js';
+import { createLogger, logOptions } from './util/log.js';
+
+async function main(): Promise<void> {
+  const bootstrapMode = process.env.PULSE_MODE ?? (process.env.NODE_ENV === 'production' ? 'production' : 'local');
+  // Local mode layers the committed loopback demo values under .env and the real environment.
+  const env = applicationEnv(buildEnv(process.env, bootstrapMode === 'local' ? ['backend/mock/local.env', '.env'] : []));
+  const settings = loadSettings(env);
+  const log = createLogger({ level: settings.logLevel, ...logOptions(env) });
+
+  if (settings.auth.mode === 'local') log.warn('LDAP disabled for loopback testing', { role: settings.auth.localRole });
+
+  // The seed file is only read when the database holds no configuration yet (first start).
+  const seed = () => initialCatalog(settings);
+
+  const ca = settings.caFile ? [readFileSync(settings.caFile, 'utf8')] : undefined;
+  const db = settings.dbUrl
+    ? await openPostgres(settings.dbUrl, {
+        password: resolveSecret('PULSE_DB_PASSWORD', env, settings.secretsDir),
+        database: settings.database,
+        ca: ca?.join('\n'),
+        onTls: (tls) => {
+          if (tls.verified === false)
+            log.warn('PostgreSQL: TLS is on but the server certificate is NOT checked', {
+              reason: tls.reason,
+              fix: 'set POSTGRES_SSL_CA_FILE to the CA that signed the database certificate',
+            });
+        },
+      })
+    : await openEmbeddedPostgres(settings.embeddedDbDir);
+
+  let mock: MockServer | undefined;
+  if (settings.mode === 'local') {
+    mock = new MockServer();
+    await mock.start(settings.mockPort);
+    log.success('loopback mock API started', { url: `http://127.0.0.1:${mock.port}` });
+  }
+
+  const pulse = await createPulse({ settings, env, db, clock: systemClock, seed, log, mock, ca, uiDir: resolve('dist/ui') });
+  const catalog = pulse.catalog;
+  const server = http.createServer(pulse.app);
+  server.requestTimeout = 30_000;
+  server.headersTimeout = 15_000;
+  await new Promise<void>((r) => server.listen(settings.port, settings.host, () => r()));
+  let ops: http.Server | undefined;
+  if (settings.opsPort) {
+    ops = http.createServer(createOpsApp({ db, metrics: pulse.metrics, catalog: () => pulse.catalog, settings, env, clock: systemClock }));
+    await new Promise<void>((r) => ops!.listen(settings.opsPort!, '0.0.0.0', () => r()));
+  }
+  pulse.scheduler.start(1000);
+  log.success('orion pulse started', {
+    mode: settings.mode,
+    environment: catalog.environment,
+    revision: catalog.revisionId,
+    url: settings.publicUrl || `port ${settings.port} (PULSE_PUBLIC_URL not set: alert emails carry no dashboard link)`,
+    database: db.engine === 'embedded' ? `embedded PostgreSQL (${settings.embeddedDbDir})` : 'PostgreSQL server',
+    checks: catalog.checks.filter((c) => c.enabled).length,
+    instance: pulse.instanceId,
+  });
+
+
+  let stopping = false;
+  const shutdown = async (signal: string) => {
+    if (stopping) return;
+    stopping = true;
+    log.info('shutting down', { signal });
+    await pulse.stop();
+    server.close();
+    ops?.close();
+    await mock?.stop();
+    await db.close();
+    process.exit(0);
+  };
+  process.on('SIGINT', () => void shutdown('SIGINT'));
+  process.on('SIGTERM', () => void shutdown('SIGTERM'));
+}
+
+main().catch(function startupFailure(e) {
+  const log = createLogger({ ...logOptions(process.env), sink: line => process.stderr.write(line + '\n') });
+  const known = e instanceof SettingsError || e instanceof CatalogError;
+  log.error(known ? e.message : 'Startup failed', { code: e?.code ?? e?.name ?? 'UNKNOWN' });
+  process.exit(1);
+});
+
+/backend/notify/templates.ts
+import type { incidentFacts } from '../engine/incidentFacts.js';
+/** Local time in the deployment zone, followed by UTC so readers in other zones can compare. */
+const stamp = (time: number | null, zone = 'UTC') => (time == null ? null : zone === 'UTC' ? `${iso(time)}` : `${zonedText(Number(time), zone)} (${iso(time)})`);
+import type { ResolvedCheck } from '../config/catalog.js';
+import { humanDuration, iso, zonedText } from '../util/time.js';
+
+export type NotifyEvent = 'open' | 'reminder' | 'escalation' | 'upgrade' | 'resolved' | 'closed' | 'digest';
+
+export interface IncidentView {
+  id: string;
+  kind: string;
+  state: string;
+  importance: string;
+  environment: string;
+  cluster: string;
+  service: string;
+  operation: string;
+  first_failure_at: number;
+  opened_at: number;
+  last_failure_at: number | null;
+  last_success_before: number | null;
+  resolved_at: number | null;
+  acknowledged_at: number | null;
+  acknowledged_by: string | null;
+  reason_code: string | null;
+  reason_class: string | null;
+  detail: string | null;
+  expected: string | null;
+  observed: string | null;
+  failed_checks: number;
+  resolved_by?: string | null;
+  resolution?: string | null;
+}
+
+const TAG: Record<NotifyEvent, string> = {
+  open: 'OPEN',
+  reminder: 'REMINDER',
+  escalation: 'ESCALATED',
+  upgrade: 'UPGRADED',
+  resolved: 'RESOLVED',
+  closed: 'CLOSED',
+  digest: 'DIGEST',
+};
+
+function line(label: string, value: string | null | undefined): string {
+  return `${(label + ':').padEnd(22)}${value ?? '-'}`;
+}
+
+export function subjectFor(event: NotifyEvent, inc: IncidentView, combinedReminder = false): string {
+  const what =
+    event === 'resolved'
+      ? 'recovered'
+      : event === 'closed'
+        ? 'incident closed'
+        : inc.kind === 'degraded'
+        ? 'degraded (slow responses)'
+        : inc.reason_class === 'credential'
+          ? 'credential/authorization failure'
+          : 'failed';
+  const tag = event === 'escalation' && combinedReminder ? 'ESCALATED][REMINDER' : TAG[event];
+  return `[${inc.environment.toUpperCase()}][${inc.importance.toUpperCase()}][${tag}] ${inc.service} – ${inc.operation} ${what}`;
+}
+
+export function bodyFor(
+  event: NotifyEvent,
+  inc: IncidentView,
+  check: ResolvedCheck | undefined,
+  ctx: { now: number; publicUrl: string; timeZone?: string; groups: string[]; owner: string; facts?: Awaited<ReturnType<typeof incidentFacts>>; combinedReminder?: boolean },
+): string {
+  const confirmedImpact = check?.verifies === 'end-to-end';
+  const consumers = check?.consumers.join(', ') ?? '-';
+  const out: string[] = [];
+  const at = (t: number | null) => stamp(t, ctx.timeZone);
+  const header: Record<NotifyEvent, string> = {
+    open: `Pulse opened incident ${inc.id}: ${inc.kind === 'degraded' ? 'responses are valid but repeatedly over the latency budget' : 'the check is failing'}.`,
+    reminder: `Reminder: incident ${inc.id} is still open and has not been acknowledged.`,
+    escalation: ctx.combinedReminder
+      ? `Escalation and reminder: incident ${inc.id} is still open and unacknowledged after the escalation deadline.`
+      : `Escalation: incident ${inc.id} is still open and unacknowledged after the escalation deadline.`,
+    upgrade: `Incident ${inc.id} was upgraded from DEGRADED to DOWN: the check is now failing.`,
+    resolved: `Incident ${inc.id} is resolved: consecutive valid, within-budget scheduled checks succeeded.`,
+    closed: `Incident ${inc.id} was closed by ${inc.resolved_by ?? 'an operator'} without automatic recovery evidence.`,
+    digest: '',
+  };
+  out.push(header[event], '');
+  out.push(line('Incident', inc.id));
+  out.push(line('State', event === 'resolved' ? 'RESOLVED' : event === 'closed' ? 'CLOSED' : `${inc.state.toUpperCase()} (${inc.kind})${inc.acknowledged_at ? `, acknowledged by ${inc.acknowledged_by}` : ''}`));
+  out.push(line('Environment', inc.environment.toUpperCase()));
+  out.push(line('Cluster', inc.cluster));
+  out.push(line('Service / operation', `${inc.service} / ${inc.operation}`));
+  out.push(line('Check', check ? `${check.id} (verifies: ${check.verifies}${check.verifies === 'health-endpoint' ? '; a healthy endpoint does not prove business operations work' : ''})` : '-'));
+  out.push(line(confirmedImpact ? 'Affected workflows' : 'Potentially affected', confirmedImpact ? consumers : `${consumers} (not confirmed end-to-end)`));
+  out.push(line('First affected slot', at(inc.first_failure_at)));
+  out.push(line('Confirmation slot', at(inc.opened_at)));
+  out.push(line('Last success before', at(inc.last_success_before) ?? 'none recorded'));
+  const facts = ctx.facts;
+  if (facts) {
+    out.push(line('Incident recorded', facts.reportedAt ? at(Date.parse(facts.reportedAt)) : 'unavailable'));
+    out.push(line('Message prepared', at(ctx.now)));
+    if (inc.last_success_before != null) out.push(line('Since last success', humanDuration(ctx.now - inc.last_success_before)));
+    out.push(line('Scheduled checks', String(facts.checks) + (facts.partial ? ' (retained records only)' : '')));
+    out.push(line('Probe retries', String(facts.retries) + (facts.partial ? ' (retained records only)' : '')));
+    if (facts.status) out.push(line('HTTP status',String(facts.status)));
+    if (facts.correlation) out.push(line('Correlation ID',facts.correlation));
+    if (event !== 'resolved' && event !== 'closed') {
+      out.push(line('Failed checks',String(inc.failed_checks)));
+      out.push(line('Suggested action',facts.suggestion));
+    }
+  }
+  if (event === 'resolved') {
+    out.push(line('Resolved', at(inc.resolved_at)));
+    out.push(line('Outage duration', humanDuration((inc.resolved_at ?? ctx.now) - inc.first_failure_at)));
+    out.push(line('Recovery evidence', `${check?.policy.successesToResolve ?? 2} consecutive scheduled checks valid and within ${check?.latencyBudgetMs ?? '?'}ms`));
+    out.push(line('Failed checks', String(inc.failed_checks)));
+  } else if (event === 'closed') {
+    out.push(line('Closed', at(inc.resolved_at)));
+    out.push(line('Closed by', inc.resolved_by));
+    out.push(line('Reason for closing', inc.resolution));
+    out.push(line('Failed checks', String(inc.failed_checks)));
+  } else {
+    out.push(line('Duration so far', humanDuration(ctx.now - inc.first_failure_at)));
+  }
+  out.push(line('Reason', inc.reason_code ? `${inc.reason_code} (${inc.reason_class}) – ${inc.detail}` : '-'));
+  if (inc.reason_class === 'credential') out.push(line('Note', 'credential/authorization failure: the service responded; check the monitoring identity before assuming an outage'));
+  out.push(line('Expected', inc.expected));
+  out.push(line('Observed', inc.observed));
+  out.push(line('Owner', ctx.owner));
+  out.push(line('Notified groups', ctx.groups.join(', ')));
+  if (ctx.publicUrl) out.push(line('Dashboard', `${ctx.publicUrl}/#/incidents/${inc.id}`));
+  out.push(line('Runbook', check?.runbook ?? 'not configured'));
+  if (event === 'closed')
+    out.push(
+      '',
+      !check
+        ? 'This monitor has been deleted; no further checks run and no further alerts are sent for it.'
+        : !check.enabled
+          ? 'Monitoring of this API is paused; no checks run and no alerts are sent until it is resumed.'
+          : 'Monitoring continues. If the check is still failing, Pulse opens a new incident.',
+    );
+  else if (event !== 'resolved') out.push('', 'Acknowledge in the dashboard to stop reminders and escalation. Monitoring continues until recovery is confirmed.');
+  else out.push('');
+  out.push('Provider acceptance of this message is recorded by Pulse; it does not confirm inbox delivery.');
+  return out.join('\n');
+}
+
+export function digestFor(target: string, environment: string, rows: IncidentView[], now: number, publicUrl: string, timeZone = 'UTC'): { subject: string; body: string } {
+  const at = (t: number | null) => stamp(t, timeZone);
+  const group = target.startsWith('owner:') ? `${target.slice(6)} (owner)` : target;
+  const open = rows.filter((r) => r.state === 'open');
+  const subject = `[${environment.toUpperCase()}][LOW][DIGEST] ${open.length} open, ${rows.length - open.length} resolved in last 24h – ${group}`;
+  const lines = [`Daily low-importance digest for ${group} (${at(now)}).`, ''];
+  for (const r of rows) {
+    lines.push(`${r.id}  ${r.state.toUpperCase().padEnd(8)} ${r.service} / ${r.operation} (${r.cluster})  since ${at(r.first_failure_at)}  ${r.reason_code ?? ''}`);
+    if (publicUrl) lines.push(`    ${publicUrl}/#/incidents/${r.id}`);
+  }
+  return { subject, body: lines.join('\n') };
+}
+
+/deploy/helm/orion-pulse/.helmignore
+.DS_Store
+.git/
+.gitignore
+*.swp
+*.bak
+*.tmp
+.vscode/
+
+/deploy/helm/orion-pulse/Chart.yaml
+apiVersion: v2
+name: orion-pulse
+description: Orion Pulse – monitors internal and external APIs and emails the right team when one fails.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+keywords:
+  - monitoring
+  - api
+  - alerting
+  - orion
+
+/deploy/helm/orion-pulse/templates/NOTES.txt
+Orion Pulse {{ .Chart.AppVersion }} has been deployed as "{{ include "pulse.fullname" . }}".
+
+{{- if .Values.route.enabled }}
+
+Open the dashboard:
+  oc get route {{ include "pulse.fullname" . }} -n {{ .Release.Namespace }} -o jsonpath='https://{.spec.host}{"\n"}'
+{{- else if .Values.ingress.enabled }}
+
+Open the dashboard at the Ingress host(s):
+{{- range .Values.ingress.hosts }}
+  http{{ if $.Values.ingress.tls }}s{{ end }}://{{ .host }}
+{{- end }}
+{{- else }}
+
+No external route is enabled. Reach it with a port-forward:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "pulse.fullname" . }} 8080:{{ .Values.service.port }}
+  → http://localhost:8080
+{{- end }}
+
+Health:      GET /healthz  (scheduler: /healthz/scheduler, database: /readyz)
+Metrics:     port {{ .Values.service.opsPort }} /metrics with "Authorization: Bearer <PULSE_METRICS_TOKEN>"
+Sign-in:     {{ default "ldap" .Values.config.PULSE_AUTH_MODE }}. Fill the empty values of the Secret before first use.
+
+/deploy/helm/orion-pulse/templates/_helpers.tpl
+{{/* Chart name */}}
+{{- define "pulse.name" -}}
+{{- default .Chart.Name .Values.nameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/* Fully qualified release name */}}
+{{- define "pulse.fullname" -}}
+{{- if .Values.fullnameOverride -}}
+{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- $name := default .Chart.Name .Values.nameOverride -}}
+{{- if contains $name .Release.Name -}}
+{{- .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- else -}}
+{{- printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "pulse.chart" -}}
+{{- printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "pulse.labels" -}}
+helm.sh/chart: {{ include "pulse.chart" . }}
+{{ include "pulse.selectorLabels" . }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "pulse.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "pulse.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{- define "pulse.serviceAccountName" -}}
+{{- if .Values.serviceAccount.create -}}
+{{- default (include "pulse.fullname" .) .Values.serviceAccount.name -}}
+{{- else -}}
+{{- default "default" .Values.serviceAccount.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "pulse.secretName" -}}
+{{- if .Values.secret.existingSecret -}}
+{{- .Values.secret.existingSecret -}}
+{{- else -}}
+{{- printf "%s-secret" (include "pulse.fullname" .) -}}
+{{- end -}}
+{{- end -}}
+
+/deploy/helm/orion-pulse/templates/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pulse.fullname" . }}-config
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+data:
+  {{- if .Values.corpCa.configMapName }}
+  NODE_EXTRA_CA_CERTS: "/etc/orion-pulse/ca/{{ .Values.corpCa.key }}"
+  PULSE_CA_FILE: "/etc/orion-pulse/ca/{{ .Values.corpCa.key }}"
+  {{- end }}
+  {{- range $key, $value := .Values.config }}
+  {{- if ne (toString $value) "" }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+  {{- end }}
+
+/deploy/helm/orion-pulse/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      {{- include "pulse.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- if and .Values.secret.create (not .Values.secret.existingSecret) }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        {{- end }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      labels:
+        {{- include "pulse.selectorLabels" . | nindent 8 }}
+        {{- with .Values.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      serviceAccountName: {{ include "pulse.serviceAccountName" . }}
+      {{- with .Values.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds | default 30 }}
+      containers:
+        - name: app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- with .Values.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.targetPort }}
+              protocol: TCP
+            - name: ops
+              containerPort: {{ .Values.service.opsPort }}
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: {{ include "pulse.fullname" . }}-config
+            - secretRef:
+                name: {{ include "pulse.secretName" . }}
+                optional: true
+          startupProbe:
+            httpGet:
+              path: {{ .Values.probes.startup.path }}
+              port: http
+            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
+            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.liveness.path }}
+              port: {{ .Values.probes.liveness.port | default "ops" }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readiness.path }}
+              port: http
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.corpCa.configMapName }}
+            - name: corp-ca
+              mountPath: /etc/orion-pulse/ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        {{- if .Values.corpCa.configMapName }}
+        - name: corp-ca
+          configMap:
+            name: {{ .Values.corpCa.configMapName }}
+        {{- end }}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      affinity:
+        {{- if .Values.affinity }}
+        {{- toYaml .Values.affinity | nindent 8 }}
+        {{- else }}
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- include "pulse.selectorLabels" . | nindent 20 }}
+        {{- end }}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "pulse.selectorLabels" . | nindent 14 }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+
+/deploy/helm/orion-pulse/templates/ingress.yaml
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- if .Values.ingress.className }}
+  ingressClassName: {{ .Values.ingress.className }}
+  {{- end }}
+  {{- if .Values.ingress.tls }}
+  tls:
+    {{- toYaml .Values.ingress.tls | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+          {{- range .paths }}
+          - path: {{ .path }}
+            pathType: {{ .pathType }}
+            backend:
+              service:
+                name: {{ include "pulse.fullname" $ }}
+                port:
+                  name: http
+          {{- end }}
+    {{- end }}
+{{- end }}
+
+/deploy/helm/orion-pulse/templates/poddisruptionbudget.yaml
+{{- if gt (int .Values.replicaCount) 1 }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      {{- include "pulse.selectorLabels" . | nindent 6 }}
+{{- end }}
+
+/deploy/helm/orion-pulse/templates/route.yaml
+{{- if .Values.route.enabled }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
+    {{- with .Values.route.annotations }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- if .Values.route.host }}
+  host: {{ .Values.route.host }}
+  {{- end }}
+  path: {{ .Values.route.path }}
+  to:
+    kind: Service
+    name: {{ include "pulse.fullname" . }}
+    weight: 100
+  port:
+    targetPort: http
+  {{- if .Values.route.tls.enabled }}
+  tls:
+    termination: {{ .Values.route.tls.termination }}
+    insecureEdgeTerminationPolicy: {{ .Values.route.tls.insecureEdgeTerminationPolicy }}
+  {{- end }}
+  wildcardPolicy: None
+{{- end }}
+
+/deploy/helm/orion-pulse/templates/secret.yaml
+{{- if and .Values.secret.create (not .Values.secret.existingSecret) }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "pulse.secretName" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  {{- range $key, $value := .Values.secret.data }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+{{- end }}
+
+/deploy/helm/orion-pulse/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+    - name: ops
+      port: {{ .Values.service.opsPort }}
+      targetPort: ops
+      protocol: TCP
+  selector:
+    {{- include "pulse.selectorLabels" . | nindent 4 }}
+
+/deploy/helm/orion-pulse/templates/serviceaccount.yaml
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "pulse.serviceAccountName" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+  {{- with .Values.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+
+/deploy/helm/orion-pulse/templates/servicemonitor.yaml
+{{- if .Values.metrics.serviceMonitor.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "pulse.fullname" . }}
+  labels:
+    {{- include "pulse.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "pulse.selectorLabels" . | nindent 6 }}
+  endpoints:
+    - port: ops
+      path: /metrics
+      interval: {{ .Values.metrics.serviceMonitor.interval }}
+      bearerTokenSecret:
+        name: {{ include "pulse.secretName" . }}
+        key: PULSE_METRICS_TOKEN
+{{- end }}
+
+/deploy/helm/orion-pulse/values.yaml
+nameOverride: ""
+fullnameOverride: ""
+
+# One pod runs the checks at a time (database lease); the other takes over if it stops.
+replicaCount: 2
+
+image:
+  repository: image-registry.openshift-image-registry.svc:5000/orion/orion-pulse
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext: {}
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  runAsNonRoot: true
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+terminationGracePeriodSeconds: 30
+
+service:
+  type: ClusterIP
+  port: 80
+  targetPort: 3626
+  opsPort: 9090
+
+route:
+  enabled: true
+  host: ""
+  path: /
+  annotations: {}
+  tls:
+    enabled: true
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: orion-pulse.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi
+
+# Settings that are not secret. Empty values are left out of the ConfigMap.
+config:
+  PULSE_AUTH_MODE: ldap
+  PULSE_LDAP_URL: "ldaps://nam.nsroot.net:3269"
+  PULSE_LDAP_BASE_DN: "DC=nsroot,DC=net"
+  PULSE_LDAP_SERVICE_DN: ""
+  PULSE_LDAP_DOMAIN_SUFFIX: "nsroot.net"
+  PULSE_LDAP_TLS_VERIFY: "false"
+  PULSE_LDAP_CA_FILE: ""
+
+  PULSE_ADMINS: "pp58386"
+  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
+  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
+  PULSE_ROLE_VIEWER_GROUPS: ""
+
+  PULSE_ENVIRONMENT: prod
+  PULSE_TIMEZONE: America/Chicago
+  PULSE_DIGEST_HOUR: ""
+  PULSE_PUBLIC_URL: ""
+  PULSE_HOST_ALLOWLIST: ""
+
+  PULSE_MAIL_TRANSPORTS: api
+  NOTIFICATION_MAIL_URL: ""
+  NOTIFICATION_MAIL_PATH: /send-mail/v3
+  NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
+  NOTIFICATION_GREETING: Hello
+
+  POSTGRES_DATABASE: orion_dev_metadata
+  POSTGRES_SCHEMA: orion_pulse
+  DATABASE_SSL: no-verify
+  POSTGRES_SSL_CHECK_IDENTITY: "false"
+  POSTGRES_SSL_VERIFY: "false"
+  POSTGRES_SSL_CA_FILE: ""
+  POSTGRES_SET_ROLE: ""
+
+  PULSE_LOG_FORMAT: pretty
+  PULSE_LOG_LEVEL: ""
+
+# Corporate CA bundle: name a ConfigMap that holds it; it is mounted at /etc/orion-pulse/ca and
+# trusted for APIs and mail. Point PULSE_LDAP_CA_FILE / POSTGRES_SSL_CA_FILE at files in that folder.
+corpCa:
+  configMapName: ""
+  key: ca-bundle.pem
+
+# Fill these in the cluster or pass them with --set; never commit real passwords.
+secret:
+  create: true
+  existingSecret: ""
+  data:
+    PULSE_LDAP_SERVICE_PASSWORD: ""
+    NOTIFICATION_EMAIL_USERNAME: ""
+    NOTIFICATION_EMAIL_PASSWORD: ""
+    POSTGRES_HOSTNAME: ""
+    POSTGRES_PORT: ""
+    POSTGRES_USER: ""
+    POSTGRES_PASSWORD: ""
+    PULSE_METRICS_TOKEN: ""
+
+probes:
+  startup:
+    path: /healthz
+    periodSeconds: 5
+    failureThreshold: 36
+  liveness:
+    path: /healthz
+    port: ops
+    initialDelaySeconds: 10
+    periodSeconds: 20
+    timeoutSeconds: 5
+    failureThreshold: 3
+  readiness:
+    path: /readyz
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 60s
+
+/deploy/openshift/configmap.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: orion-pulse-config
+  labels:
+    app.kubernetes.io/name: orion-pulse
+data:
+  # sign-in
+  PULSE_AUTH_MODE: ldap
+  PULSE_LDAP_URL: "ldaps://nam.nsroot.net:3269"
+  PULSE_LDAP_BASE_DN: "DC=nsroot,DC=net"
+  PULSE_LDAP_SERVICE_DN: "CN=<service account>,OU=svc_Accts,OU=<functional IDs OU>,DC=nsroot,DC=net"
+  PULSE_LDAP_DOMAIN_SUFFIX: "nsroot.net"
+  PULSE_LDAP_TLS_VERIFY: "false"             # better: keep "true" and set PULSE_LDAP_CA_FILE below
+  # PULSE_LDAP_CA_FILE: /etc/orion-pulse/ca/ca-bundle.pem
+
+  # who can do what (everyone else who signs in gets Reader)
+  PULSE_ADMINS: "pp58386"
+  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
+  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
+
+  # environment and time
+  PULSE_ENVIRONMENT: prod
+  PULSE_TIMEZONE: America/Chicago
+  # PULSE_DIGEST_HOUR: "8"                   # low-importance daily digest hour, in PULSE_TIMEZONE
+  # PULSE_PUBLIC_URL: https://<route host>   # optional: adds a dashboard link to alert emails
+
+  # APIs Pulse may call: replace with your real API hosts (or remove to allow whatever is listed in Settings)
+  PULSE_HOST_ALLOWLIST: "api.example.internal,*.services.example.internal"
+
+  # mail
+  PULSE_MAIL_TRANSPORTS: api
+  NOTIFICATION_MAIL_URL: "https://notification-dispatcher-cti-svcs-orion-<id>.apps.<cluster-domain>"
+  NOTIFICATION_MAIL_PATH: /send-mail/v3
+  NOTIFICATION_DEFAULT_SENDER: "pp58386@citi.com"
+  NOTIFICATION_GREETING: Hello
+
+  # database (host, port, user and password are in the Secret)
+  POSTGRES_DATABASE: orion_dev_metadata
+  POSTGRES_SCHEMA: orion_pulse               # Pulse's own schema; never share another application's schema
+  DATABASE_SSL: no-verify
+  POSTGRES_SSL_CHECK_IDENTITY: "false"
+  POSTGRES_SSL_VERIFY: "false"
+  # POSTGRES_SSL_CA_FILE: /etc/orion-pulse/ca/db-ca.pem
+  # POSTGRES_SET_ROLE: <owner role>
+
+  # logs: json suits log collectors; pretty is easier to read in the pod log
+  PULSE_LOG_FORMAT: pretty
+  # PULSE_LOG_LEVEL: info
+
+  # outbound trust for APIs and mail (mount your CA bundle, see deployment.yaml)
+  # PULSE_CA_FILE: /etc/orion-pulse/ca/ca-bundle.pem
+  # NODE_EXTRA_CA_CERTS: /etc/orion-pulse/ca/ca-bundle.pem
+
+/deploy/openshift/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+spec:
+  replicas: 2                      # one pod runs the checks at a time (database lease); the other takes over
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orion-pulse
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: orion-pulse
+    spec:
+      serviceAccountName: orion-pulse
+      terminationGracePeriodSeconds: 30
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: orion-pulse
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: orion-pulse
+      containers:
+        - name: app
+          image: orion-pulse:0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3626
+              protocol: TCP
+            - name: ops
+              containerPort: 9090
+              protocol: TCP
+          envFrom:
+            - configMapRef:
+                name: orion-pulse-config
+            - secretRef:
+                name: orion-pulse-secret
+                optional: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 5
+            failureThreshold: 36
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: ops
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 768Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # - name: corp-ca
+            #   mountPath: /etc/orion-pulse/ca
+            #   readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        # - name: corp-ca
+        #   configMap:
+        #     name: <config map that holds ca-bundle.pem and db-ca.pem>
+
+/deploy/openshift/kustomization.yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - serviceaccount.yaml
+  - configmap.yaml
+  - secret.yaml
+  - deployment.yaml
+  - poddisruptionbudget.yaml
+  - service.yaml
+  - route.yaml
+  - networkpolicy.yaml
+
+/deploy/openshift/networkpolicy-egress.example.yaml
+# Example only: limits where Pulse may connect. Adjust the address ranges and ports to your network
+# (directory, database, mail service and every monitored API), then add it to kustomization.yaml.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orion-pulse-egress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orion-pulse
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+      ports:
+        - { port: 5353, protocol: UDP }
+        - { port: 5353, protocol: TCP }
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+      ports:
+        - { port: 443, protocol: TCP }
+    - to:
+        - ipBlock:
+            cidr: 10.0.0.0/8
+      ports:
+        - { port: 3269, protocol: TCP }   # directory (LDAPS global catalog)
+        - { port: 636, protocol: TCP }    # directory (LDAPS)
+        - { port: 1524, protocol: TCP }   # PostgreSQL
+        - { port: 5432, protocol: TCP }   # PostgreSQL (default port)
+        - { port: 443, protocol: TCP }    # mail service and monitored APIs
+
+/deploy/openshift/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: orion-pulse-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: orion-pulse
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: ingress
+        - podSelector: {}
+      ports:
+        - port: 3626
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              network.openshift.io/policy-group: monitoring
+        - podSelector: {}
+      ports:
+        - port: 9090
+          protocol: TCP
+
+/deploy/openshift/poddisruptionbudget.yaml
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: orion-pulse
+
+/deploy/openshift/route.yaml
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+  annotations:
+    haproxy.router.openshift.io/timeout: 60s
+spec:
+  to:
+    kind: Service
+    name: orion-pulse
+    weight: 100
+  port:
+    targetPort: http               # only the dashboard is exposed; the ops port stays inside the cluster
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+  wildcardPolicy: None
+
+/deploy/openshift/secret.yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: orion-pulse-secret
+  labels:
+    app.kubernetes.io/name: orion-pulse
+type: Opaque
+# Fill the empty values in the cluster (oc edit secret orion-pulse-secret, or your secret manager).
+# Never commit real passwords to git.
+stringData:
+  PULSE_LDAP_SERVICE_PASSWORD: ""
+
+  NOTIFICATION_EMAIL_USERNAME: "orion_work_mgr_email"
+  NOTIFICATION_EMAIL_PASSWORD: ""
+
+  POSTGRES_HOSTNAME: "NAORI01DPS_INSTANCE1.pgaas.dyn.nsroot.net"
+  POSTGRES_PORT: "1524"
+  POSTGRES_USER: "app_orion_pgsql_dev"
+  POSTGRES_PASSWORD: ""
+
+  # Bearer token for the metrics endpoint on port 9090 (any long random string)
+  PULSE_METRICS_TOKEN: ""
+
+/deploy/openshift/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: orion-pulse
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+    - name: ops
+      port: 9090
+      targetPort: ops
+      protocol: TCP
+
+/deploy/openshift/serviceaccount.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: orion-pulse
+  labels:
+    app.kubernetes.io/name: orion-pulse
+
+/docs/ARCHITECTURE.md
+# Architecture
+
+## 1. Components
+
+| Component | Source | Responsibility |
+|---|---|---|
+| Configuration store | `backend/config/` | Keeps monitors, policies, routing rules, contact points, owners, authentication profiles and network settings in PostgreSQL (`config_entities`, `config_history`). Starts a fresh inventory with PULSE_ENVIRONMENT or imports a supplied catalog. Validates every change against the whole configuration with zod and cross-field rules, versions it, audits it, resolves URLs and secrets, records a config revision, and swaps the running configuration without a restart |
+| Scheduler | `backend/scheduler/` | Holds the leader lease, computes slots, prevents overlapping runs, records gaps, and drives timers |
+| Probe | `backend/probe/` | Enforces the host allowlist, adds authentication, sends a bounded HTTP request and evaluates assertions to one reason code |
+| Incident engine | `backend/engine/` | Runs the pure state machine (`state.ts`), applies suppressions, and writes transactions that combine incidents and jobs (`incidents.ts`) |
+| Notification worker | `backend/notify/` | Renders templates, falls back across transports, retries with backoff, and raises a fault when delivery is blocked |
+| Stats and retention | `backend/stats/` | Computes p95, availability and coverage; builds hourly aggregates; enforces retention |
+| API | `backend/routes/` and `backend/controllers/` | Serves `/api/v1` with role checks (including the management API, reports and uptime in `management.ts`) and health/ready/metrics endpoints, and hosts the static UI |
+| Dashboard | `frontend/` | React single-page app that polls the API. Self-hosted fonts, light/dark/system themes, no external requests |
+| Mock | `backend/mock/` | Loopback mock of every monitored API, used in local mode and in tests |
+
+### Configuration changes
+
+```
+  Dashboard / API ──PUT /config/monitor/x──▶ ConfigStore.apply
+                                               │ 1. advisory lock, version check (409 on conflict)
+                                               │ 2. build the whole definition with the change applied
+                                               │ 3. validate: schema + cross-field rules (422 with issues, nothing saved)
+                                               │ 4. write entity, history row, audit event, config revision (one transaction)
+                                               ▼
+                                     Pulse.switchTo(new catalog)
+                                               │ swap the catalog in the scheduler and incident engine
+                                               │ reschedule monitors whose interval, offset or URL changed
+                                               │ close open incidents of paused or deleted monitors (CLOSED email)
+                                               └ resolve configuration faults that no longer apply
+```
+
+Monitor ids are fixed once created and are never reused after a delete, so history and reports always refer to one definition. Deletes are soft: the entity keeps its history and the monitor's results and incidents stay in reports. A changed policy applies to new incidents at once; an open incident keeps the reminder and escalation times it already has until the next reminder.
+
+### Who is emailed
+
+For each monitor Pulse works out the recipients when an incident opens:
+
+1. the monitor's contact point (`notifyGroup`), if set;
+2. its owner team (`owner:<team>`), unless `notifyOwner` is false;
+3. the `notify` targets of every enabled routing rule whose `match` fits the monitor (importance, scope, service, cluster, tags; empty conditions match anything).
+
+Escalation goes to the contact point's `escalateTo` plus the `escalateTo` of matching rules, minus anyone already notified. Every rule that matches applies; rules are ordered only for display. Reminder, escalation, recovery and closed messages go to the targets that received the opening message. The digest for low-importance incidents goes to every target, including owners.
+
+All logic that depends on time takes a `Clock`. The tests inject `FakeClock` and step through exact timestamps, so the 09:00:00 to 09:16:30 acceptance timeline runs in milliseconds and gives the same result on every run.
+
+## 2. Availability trade-offs
+
+**One scheduler, enforced twice.** Use one active instance during a rollout. The scheduler also holds a database lease that it renews every tick and that expires after 30 s by default. In a split-brain case, such as a pod that is still running after a node partition, the second instance cannot probe until the lease expires. Results carry a unique `(check_id, kind, scheduled_at)` key, so even an overlapping probe cannot be recorded twice. Notification jobs also have unique dedupe keys, so an overlap cannot send an email twice.
+
+**Cost.** A pod restart or rollout leaves a monitoring gap of about 30 to 90 s while the new pod starts and takes the lease. Pulse writes the missed slots to `schedule_gaps` with the reason `scheduler_unavailable`. After `PULSE_GAP_FAULT_INTERVALS` missed slots (default 5), it raises a monitoring fault. Missing data never counts as success: availability is reported together with coverage, and a gap resets recovery progress.
+
+Active/passive with two replicas would shorten the gap, but it would double the number of moving parts. A single replica is the right default for an internal monitor. Moving to two replicas needs only `replicas: 2` and `RollingUpdate`, because the lease already supports it.
+
+**Who watches the watcher.** Pulse cannot report its own outage, so four independent signals are provided:
+
+| Signal | Raised by | Covers |
+|---|---|---|
+| `OrionPulseDown`, `OrionPulseSchedulerStalled`, `OrionPulseNoLeader`, `OrionPulseDatabaseDown`, `OrionPulseAlertDeliveryBlocked`, `OrionPulseStaleChecks` | PrometheusRule (cluster monitoring and Alertmanager, which have their own notification path) | Pod down, scheduler stuck, lease lost, database lost, email blocked, checks not running |
+| `GET /healthz/scheduler` on the Route, with no authentication and no data | Any external HTTP checker outside the cluster | Cluster, Route or Pulse completely unavailable |
+| Liveness and readiness probes on port 9090 | Kubelet | Process hung or database unreachable |
+| Monitoring faults shown on the dashboard | Pulse | Gaps, configuration errors, blocked delivery |
+
+**Mail independence.** The primary transport is an SMTP relay that Pulse does not monitor through the Notification Dispatcher. If the dispatcher is configured as a transport (`PULSE_DISPATCHER_URL`), `PULSE_DISPATCHER_DEPENDS_ON` names the checks that monitor it. While any of those checks is down, the worker skips the dispatcher, so the dispatcher's own outage notice never goes through the dispatcher. If no usable transport remains, the job is **blocked**. That raises a fault, sets the `pulse_notification_delivery_blocked` metric and triggers the PrometheusRule alert. That alert path is independent of Pulse.
+
+## 3. Check lifecycle and incident policy
+
+```
+              first failure            failures ≥ failuresToOpen
+  UNKNOWN ──▶ HEALTHY ───────▶ PENDING (warning) ───────────────▶ DOWN (incident OPEN) ──▶ ACKNOWLEDGED
+     │            ▲                                                  ▲   │                      │
+     │            │ slow ≥ slowToDegrade                             │   │ successesToResolve   │
+     │            └─────────────────────▶ DEGRADED (incident OPEN) ──┘   ▼ consecutive in-budget│
+     │                                      (upgrade on failures)    RESOLVED ◀─────────────────┘
+     │                                                    open or acknowledged ──close / pause / delete──▶ CLOSED
+     └─ disabled / config_error / maintenance are display states that sit outside the machine
+```
+
+- **Outcomes.**
+  - `ok`: valid and within the latency budget.
+  - `slow`: valid but over budget.
+  - `fail`: the dependency gave a wrong or no answer.
+  - `error`: Pulse could not verify the dependency, for example because a secret was missing. An `error` result keeps the failure streak and resets recovery progress, but cannot open an incident on its own.
+- **Opening.**
+  - A failure count of at least `failuresToOpen` opens a **down** incident.
+  - A slow count of at least `slowToDegrade` opens a **degraded** incident.
+  - If a degraded incident then reaches the failure threshold, it is upgraded to down and the change is emailed once.
+- **Resolution.**
+  - Resolution needs `successesToResolve` consecutive scheduled, in-budget successes.
+  - Manual runs are recorded but never change counters or incidents.
+  - A stale check (no result for more than 2 intervals) is shown as unknown and never resolves anything.
+- **Timers.**
+  - One combined message goes out when both the escalation and reminder timers are due at once. Escalation adds the group's `escalateTo`.
+  - Acknowledgement stops both timers.
+  - A silence holds notifications until it expires. If the incident is still open at that point, the held opening message is sent.
+  - A maintenance window marks results as in-maintenance and excludes them from availability.
+  - Every silence and maintenance window records the actor, reason, start and end; the maximum length is 7 days.
+- **Recovery mail.** It goes only to the groups whose earlier message was attempted or accepted. Outage notices still queued when the incident resolves are cancelled, because they are now stale.
+- **Closing by hand.** An operator can close an open incident with a reason, and pausing or deleting a monitor closes its open incident. A closed incident records who closed it and why (`resolved_by`, `resolution`), cancels its pending emails, resets the monitor's counters and sends one CLOSED message to the groups already told. Recovery by passing checks records `resolved_by = pulse`.
+- **Review.** Any incident can carry a root cause, a resolution and who fixed it, with the reviewer and time. Notes are timeline events. All of these appear in reports and the CSV export.
+
+### Default policy per importance
+
+| Importance | Interval | Failures to open | Reminder | Escalation |
+|---|---|---|---|---|
+| critical | 30 s | 2 | 15 min | 15 min |
+| high | 60 s | 3 | 30 min | 30 min |
+| medium | 5 min | 3 | 2 h | 4 h |
+| low | 15 min | 3 | daily digest | none |
+
+In every level, `slowToDegrade` is 3 and `successesToResolve` is 2. Admins change the values per importance under **Alerting → Policies**; a monitor can override the interval, failures to open, reminder and escalation.
+
+## 4. Reason codes
+
+The probe sorts every result into one code. Each code belongs to a class that tells the reader who should act:
+
+| Class | Codes | Meaning |
+|---|---|---|
+| `availability` | `DNS`, `CONNECTION`, `TIMEOUT`, `HTTP_STATUS` (5xx and other unexpected status) | Dependency unreachable or failing |
+| `credential` | `AUTHENTICATION` (401), `AUTHORIZATION` (403), `TOKEN_ENDPOINT` | Pulse's own credentials failed. The dependency may be healthy, so rotate or fix the secret |
+| `throttling` | `THROTTLED` (429) | Rate limited; `Retry-After` is honoured |
+| `contract` | `GRAPHQL_ERRORS`, `ASSERTION`, `CONTENT_TYPE`, `PARSE`, `REDIRECT`, `RESPONSE_TOO_LARGE` | Answered, but the answer was wrong |
+| `tls` | `TLS` | Certificate or trust-chain failure |
+| `config` | `HOST_NOT_ALLOWED`, `MISSING_SECRET`, `CONFIG`, `INTERNAL` | Pulse-side problem; recorded as `error`, never as a dependency outage |
+
+Details are sanitized before they are stored. They contain no response bodies, tokens, query strings or email addresses. Assertions describe what was expected and never repeat the value they observed.
+
+## 5. Data model
+
+| Table | Purpose | Retention |
+|---|---|---|
+| `config_entities` | Current configuration: one row per monitor, policy, routing rule, contact point, owner, authentication profile and the general settings, with version, author and soft-delete marker | Live |
+| `config_history` | Every version of every entity, with actor, action, note and full body | Kept |
+| `config_revisions` | Hash and summary of each applied configuration | 365 d |
+| `check_state` | Counters, open incident, last outcome and last manual run for each check | Live |
+| `check_results` | One row per scheduled or manual run, sanitized | 30 d raw |
+| `hourly_aggregates` | Expected, completed, valid, slow, failed, errors, maintenance, p95 and mean latency per check per hour | 365 d |
+| `schedule_gaps` | Missed slots with a reason | 365 d |
+| `incidents`, `incident_events` | Incident record (including scope, owner, resolved by, resolution, root cause, fixed by, reviewer) and timeline (including notes) | 365 d (open incidents are kept) |
+| `notification_jobs`, `delivery_attempts` | Outbox with recipients and every attempt | 365 d |
+| `suppressions` | Silences and maintenance windows | 365 d |
+| `audit_events` | Who did what (configuration changes, acknowledge, close, review, silence, manual run, test, retry, import, export) | 365 d |
+| `monitoring_faults` | Gaps, configuration errors, blocked delivery | 365 d |
+| `leases`, `kv` | Scheduler lease and heartbeat | Live |
+| `captured_mail` | Local mode only | 365 d |
+
+All data is in PostgreSQL. Production uses a PostgreSQL server (`POSTGRES_*` settings or `PULSE_DB_URL`), in its own schema. Local mode, and the tests, use PGlite, a WebAssembly build of PostgreSQL that runs inside the Node process and persists to `data/pgdata`, so the same SQL, types and migrations run everywhere. Ids are `TEXT`, times are `BIGINT` epoch milliseconds, and upserts use `ON CONFLICT`. Migrations and configuration writes run under advisory locks.
+
+## 6. Availability compared with incident duration
+
+These are separate figures and the dashboard shows both:
+
+- **Availability** is the share of scheduled, non-maintenance results in a window that were `ok` or `slow`. Gaps and `error` results are left out of the denominator. **Coverage** (results recorded divided by results expected) is shown next to it, so a high availability figure with low coverage is visibly weak.
+- **Incident duration** runs from the first failure of the streak that opened the incident to the moment of resolution. In the acceptance timeline, the first failure is at 09:00:00 and resolution is at 09:16:30, giving 16 min 30 s. The incident was confirmed at 09:00:30, but the duration counts from the first failure.
+
+## 7. Volume estimate
+
+`npm run validate` prints the estimate for any catalog and overlay. With the sample catalog and the default production policies (UAT and PROD: 12 runnable checks), it estimates about **19,400 results a day**:
+
+| Importance | Checks | Interval | Results a day |
+|---|---|---|---|
+| critical | 4 | 30 s | 11,520 |
+| high | 5 | 60 s | 7,200 |
+| medium | 2 | 5 min | 576 |
+| low | 1 | 15 min | 96 |
+
+The local demo catalog uses shorter intervals, about 70,600 a day, to make the demo fast.
+
+The 30-day raw window holds about 582,000 rows. At roughly 300 bytes a row, including indexes, that is about 175 MB of PostgreSQL storage. Hourly aggregates for 365 days add about 105,000 rows (about 20 MB). Incidents, jobs and audit events are small by comparison. A 5 GiB volume leaves more than tenfold headroom for catalog growth. Re-run `npm run validate` after changing the catalog.
+
+## 8. Security model
+
+- **Authentication.**
+  - Local mode binds to `127.0.0.1` with a fixed role.
+  - Production refuses to start unless auth is `proxy` or `oidc`.
+  - In `proxy` mode, Pulse accepts only connections from loopback, meaning the oauth2-proxy sidecar, that carry the shared secret header. Groups map to viewer, operator and admin, and a user with no matching group is refused.
+  - In `oidc` mode, bearer tokens are verified against the issuer's JWKS, checking issuer and audience.
+- **Roles.**
+
+  | Role | Can |
+  |---|---|
+  | viewer | Read everything except audit and configuration export; email addresses are hidden |
+  | operator | Pause and resume monitors, change intervals, test and run checks (rate-limited), acknowledge, close, annotate and review incidents, silence, schedule maintenance, retry deliveries |
+  | admin | Create, change and delete configuration, import and export it, read the audit log |
+
+  Demo controls exist only in local mode.
+- **Outbound requests.**
+  - Every host must match `network.allowedHosts`, which admins edit in the dashboard. When the platform sets `PULSE_HOST_ALLOWLIST`, a host must also match that list, so the dashboard can narrow but never widen where Pulse may connect.
+  - Outside local mode, only `https` is allowed, and loopback is allowed only in local mode.
+  - Redirects are never followed.
+  - TLS is verified against the system roots plus `PULSE_CA_FILE`.
+  - Responses are capped at `maxResponseBytes`.
+  - Concurrency is bounded overall and per host.
+  - POST requires `reviewed: true`, and GraphQL accepts only named queries; mutations and subscriptions are rejected.
+- **Secrets.**
+  - Secrets come from the environment, from `*_FILE` variables or from `PULSE_SECRETS_DIR`.
+  - They are registered with the sanitizer, so they are masked in every log line, stored detail, email and export.
+  - The configuration holds only variable names; the dashboard cannot read or store secret values.
+- **Headers.** Responses send CSP, `X-Frame-Options: DENY`, `nosniff` and `no-referrer`. Correlation ids are validated before they are echoed back.
 
 /docs/ENVIRONMENT.md
 # Production configuration
@@ -30,59 +2645,36 @@ Build from the repository root with `docker build -t orion-pulse:prod .`. To use
 
 Set `PULSE_ENVIRONMENT` to `prod`, `uat` or `cob`. Use a separate PostgreSQL database per environment with permission to create and migrate tables. An empty database starts with no monitors and uses the host allowlist below. Sign in with the bootstrap administrator ID, configure teams and recipients in Settings, then add monitors. Subsequent starts use the saved configuration. Changing the environment label does not reset or migrate an existing database.
 
-The following examples show how to populate your own existing OpenShift resources. No Helm chart, deployment files, persistent application volume or per-environment YAML overlay is required.
+## Deploying to OpenShift
 
-### ConfigMap data
+The `deploy` folder holds two equivalent ways to deploy. Use one of them:
 
-```yaml
-data:
-  PULSE_ENVIRONMENT: "prod"
-  PULSE_TIMEZONE: "America/Chicago"
-  PULSE_PUBLIC_URL: "https://pulse.example.internal"
-  PULSE_AUTH_MODE: "ldap"
-  PULSE_LDAP_URL: "ldaps://directory.example.internal"
-  PULSE_LDAP_BASE_DN: "DC=example,DC=internal"
-  PULSE_LDAP_DOMAIN_SUFFIX: "example.internal"
-  PULSE_ADMINS: "bootstrap-user"
-  PULSE_ROLE_OPERATOR_GROUPS: "pulse-editors"
-  PULSE_ROLE_ADMIN_GROUPS: "pulse-admins"
-  PULSE_HOST_ALLOWLIST: "api.example.internal,*.services.example.internal"
-  PULSE_MAIL_TRANSPORTS: "api"
-  NOTIFICATION_MAIL_URL: "https://mail.example.internal"
-  NOTIFICATION_MAIL_PATH: "/send-mail/v3"
-  NOTIFICATION_DEFAULT_SENDER: "pulse@example.internal"
-  PULSE_LOG_FORMAT: "pretty"
-```
+- `deploy/openshift`: plain manifests. Fill in the Secret values in the cluster, then run `oc apply -k deploy/openshift`.
+- `deploy/helm/orion-pulse`: a Helm chart. Set the same values in `values.yaml` or with `--set`, then run `helm upgrade --install orion-pulse deploy/helm/orion-pulse`.
 
-### Secret values
+Both create a ServiceAccount, ConfigMap, Secret, Deployment (2 pods), PodDisruptionBudget, Service, Route and NetworkPolicy. No persistent volume is needed because all data is in PostgreSQL. Only one pod runs the checks at a time; the other takes over if it stops. The Route exposes only the dashboard port (3626). The ops port (9090) serves `/healthz` and `/metrics` inside the cluster.
 
-Use your secret manager to populate these placeholders. When using directory search with a service account, replace the domain suffix with `PULSE_LDAP_SERVICE_DN` and add `PULSE_LDAP_SERVICE_PASSWORD` to the Secret.
+### ConfigMap
 
-```yaml
-stringData:
-  PULSE_DB_URL: "postgresql://pulse@db.example.internal:5432/pulse"
-  PULSE_DB_PASSWORD: "<database password>"
-  NOTIFICATION_EMAIL_USERNAME: "<mail account>"
-  NOTIFICATION_EMAIL_PASSWORD: "<mail credential>"
-  PULSE_METRICS_TOKEN: "<private scrape token>"
-```
+Settings that are not secret: sign-in (`PULSE_AUTH_MODE`, `PULSE_LDAP_URL`, `PULSE_LDAP_BASE_DN`, `PULSE_LDAP_SERVICE_DN`, `PULSE_LDAP_DOMAIN_SUFFIX`, `PULSE_LDAP_TLS_VERIFY`), roles (`PULSE_ADMINS`, `PULSE_ROLE_*_GROUPS`), `PULSE_ENVIRONMENT`, `PULSE_TIMEZONE`, `PULSE_HOST_ALLOWLIST`, mail (`PULSE_MAIL_TRANSPORTS`, `NOTIFICATION_MAIL_URL`, `NOTIFICATION_MAIL_PATH`, `NOTIFICATION_DEFAULT_SENDER`, `NOTIFICATION_GREETING`), database (`POSTGRES_DATABASE`, `POSTGRES_SCHEMA`, `DATABASE_SSL`, `POSTGRES_SSL_*`) and `PULSE_LOG_FORMAT`.
 
-### Container excerpt
+### Secret
 
-```yaml
-envFrom:
-  - configMapRef:
-      name: orion-pulse-config
-  - secretRef:
-      name: orion-pulse-secret
-ports:
-  - {name: http, containerPort: 3626}
-  - {name: ops, containerPort: 9090}
-livenessProbe:
-  httpGet: {path: /healthz, port: http}
-readinessProbe:
-  httpGet: {path: /readyz, port: http}
-```
+`PULSE_LDAP_SERVICE_PASSWORD`, `NOTIFICATION_EMAIL_USERNAME`, `NOTIFICATION_EMAIL_PASSWORD`, `POSTGRES_HOSTNAME`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `PULSE_METRICS_TOKEN`. Fill the values in the cluster or your secret manager. Never commit real passwords.
+
+### Database
+
+Pulse connects to `POSTGRES_HOSTNAME`:`POSTGRES_PORT` (default 5432), database `POSTGRES_DATABASE`, as `POSTGRES_USER` with `POSTGRES_PASSWORD`. A single `PULSE_DB_URL` can be given instead. Pulse creates and upgrades its own tables at startup.
+
+- `POSTGRES_SCHEMA` is the schema for the Pulse tables, for example `orion_pulse`. Pulse creates it when the account is allowed to; otherwise ask the DBA to create it. **Give Pulse its own schema.** Pulse refuses to start in a schema that already holds another application's tables, so it can never change them.
+- `POSTGRES_SET_ROLE` switches to an owner role after connecting, when your database grants rights to that role.
+- `DATABASE_SSL`: `require` uses TLS; `no-verify` uses TLS without checking the server certificate. Leave it empty for no TLS.
+- `POSTGRES_SSL_CA_FILE` is the CA that signed the database certificate. `POSTGRES_SSL_CHECK_IDENTITY=false` accepts a certificate issued for another host name.
+- `POSTGRES_SSL_VERIFY`: `auto` (default) checks the certificate and, if it is not trusted, connects anyway and logs a warning; `true` always checks; `false` never checks.
+
+### Links in alert emails
+
+`PULSE_PUBLIC_URL` is optional. When it is set, alert emails link to the incident in the dashboard. When it is not set, emails carry all the details but no link.
 
 Point the public Service at the named http port and use HTTPS with redirect on the Route. Keep ops internal. The runtime supports an arbitrary non-root UID and read-only root filesystem.
 
@@ -96,9 +2688,8 @@ For optional file-based initialization, set `PULSE_CATALOG` to the path of your 
 
 | Variable | What to supply |
 |---|---|
-| `PULSE_PUBLIC_URL` | Public HTTPS base URL used for incident links |
-| `PULSE_DB_URL` | PostgreSQL connection URL including database and username |
-| `PULSE_DB_PASSWORD` | Database password if required by your database |
+| `PULSE_PUBLIC_URL` | Optional. Dashboard address used for links in alert emails |
+| `POSTGRES_HOSTNAME`, `POSTGRES_PORT`, `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA` | PostgreSQL server, see Database above. `PULSE_DB_URL` and `PULSE_DB_PASSWORD` can be used instead |
 | `PULSE_AUTH_MODE` | Choose one mode below |
 | `PULSE_ROLE_VIEWER_GROUPS`, `PULSE_ROLE_OPERATOR_GROUPS`, `PULSE_ROLE_ADMIN_GROUPS` | Comma-separated group names. Set at least one group mapping or supply LDAP admins |
 | `PULSE_MAIL_FROM`, `PULSE_MAIL_TRANSPORTS` | Sender address and comma-separated transport order. Configure at least one usable transport below |
@@ -150,147 +2741,225 @@ Set `PULSE_LOG_FORMAT=pretty` for colored output or `json` for collectors. The d
 
 White indicates information, green success, orange warnings and red errors. Each line includes UTC time, level, file, line and function. Production paths refer to compiled JavaScript in `dist/server`. Match the same module and function under `backend`. Use `correlationId`, `checkId`, `incidentId` and `jobId` when present to follow related events.
 
-/test/catalog.test.ts
+/docs/QUICKSTART-WINDOWS.md
+# Quick start on Windows
+
+## Test without LDAP
+
+After `npm ci`, run `npm start` and open http://127.0.0.1:3626. The default local session is an Administrator on loopback. It uses simulated APIs, an embedded database and captured mail. No login is required.
+
+Choose a role in the project root `.env` and restart the process after changing it.
+
+```dotenv
+PULSE_AUTH_MODE=local
+PULSE_LOCAL_ROLE=reader
+```
+
+Use `reader` for read-only monitoring, `editor` to manage monitors and run jobs, or `admin` for all settings and users. The local identity is fixed for that process. To test the login screen and multiple accounts without a directory, replace those two lines with these local-only examples.
+
+```dotenv
+PULSE_AUTH_MODE=ldap
+PULSE_LDAP_MOCK_USERS=reader:demo-read:viewer:Reader,editor:demo-edit:operator:Editor,admin:demo-admin:admin:Administrator
+```
+
+For real LDAP on a workstation, remove the mock users line, keep `PULSE_AUTH_MODE=ldap` and supply the [directory settings](ENVIRONMENT.md#authentication). Missing LDAP settings stop startup. A failed bind never activates local access. Production rejects both local access and mock accounts. Never expose a local instance through a proxy or tunnel.
+
+
+Local mode runs everything on your workstation:
+
+- the dashboard and API on `127.0.0.1:3626`
+- a mock of every monitored API on `127.0.0.1:3627`
+- an embedded PostgreSQL database (PGlite) and captured email under `data\`
+
+It needs no Docker, cluster, credentials or network access, and it sends no real email.
+
+## Prerequisites
+
+- **Node.js 22.13 or later.** Node 24 LTS is recommended. Run `node --version` to check. The embedded database is a WebAssembly build of PostgreSQL that ships as an npm package, so you do not need Visual Studio build tools or a PostgreSQL installation.
+- **npm**, which comes with Node.
+- **PowerShell 5.1 or 7.**
+
+## Start
+
+From the repository folder:
+
+```powershell
+npm ci
+```
+
+```powershell
+npm start
+```
+
+`npm start` compiles the server and UI, starts the embedded database, applies migrations, loads the sample configuration into the database on the first start, starts the mock and then prints:
+
+```
+  Orion Pulse (local) is running:  http://127.0.0.1:3626
+  Mock API: http://127.0.0.1:3627   Database: embedded PostgreSQL in data/pgdata   Press Ctrl+C to stop.
+```
+
+Open http://127.0.0.1:3626. Stop the service with `Ctrl+C`. Structured JSON logs are written to the same console.
+
+Everything is kept in `data\pgdata`: history, incidents, emails and the configuration you change in the dashboard. If you stop and start the service again, the dashboard shows earlier results, any open incident resumes where it was, and your configuration changes are still there. The sample catalog is loaded only into an empty database.
+
+> Upgrading from an earlier build that used `data\pulse.db` (SQLite): that file is no longer read. Delete it, or keep it for reference; it is not migrated.
+
+## The dashboard
+
+| Page | What you do there |
+|---|---|
+| **Overview** | Current state, active incidents, availability per importance level, 24-hour uptime bars |
+| **Monitors** | Internal and external APIs, filters by importance and status, pause/resume switch, interval, **New monitor** |
+| **Monitor detail** | Availability, response-time chart, 7-day uptime, recent checks, incidents, who is alerted, change history; **Run check now**, **Edit**, **Duplicate**, **Delete** |
+| **Incidents** | Active, resolved and closed incidents; acknowledge, add notes, close with a reason, record root cause, resolution and who fixed it; every email with its recipients |
+| **Reports** | Availability, downtime, MTTA, MTTR and email counts for 24 h to 90 days; CSV export; print |
+| **Alerting** | Policies per importance, routing rules, contact points, silences and maintenance windows |
+| **Settings** | Owner teams, authentication profiles, allowed hosts, email delivery, import and export, change history, audit log |
+| **Demo controls** | Local only: make mock APIs fail, read captured email |
+
+The theme switch at the bottom of the sidebar offers **Light**, **Dark** and **Auto** (follows Windows). The choice is remembered in the browser.
+
+## Demo walkthrough
+
+The local sample shortens the check intervals so that a demo takes minutes: critical 10 s, high 15 s, medium 30 s, low 60 s.
+
+1. **Overview.** Enabled monitors start as *Awaiting data* and turn *Up* within a few seconds. The two monitors that would cause real side effects (approval publisher and pipeline launcher) are paused, each with its reason.
+2. **Add a monitor.** Open **Monitors → New monitor**.
+   - Service `Workspace Manager`, operation `readiness`, cluster `cluster-c`, owner `workspace-team`, used by `dev-spaces-dashboard`.
+   - Base URL `http://127.0.0.1:3627/workspace/cluster-a`, path `/api/ready`.
+   - Add the assertion `/status` equals `UP`.
+   - Click **Test now**. The result shows the status, timing and who would be emailed; nothing is stored.
+   - Click **Create monitor**. It runs within one interval.
+3. **Add a routing rule.** Open **Alerting → Routing rules → New rule**. Match importance *high* and service *Workspace Manager*; also email `portal-oncall`; escalate to `portal-escalation`. The **Who is alerted** tab of the monitor now lists the extra recipients.
+4. **Break something.** Open **Demo controls** and set *Workspace Manager cluster A* to `http503`. After three consecutive failures (about 45 s), incidents open for both monitors that call it.
+5. **Read the email.** **Demo controls → Captured email** shows `[LOCAL][HIGH][OPEN] Workspace Manager – readiness failed`. The incident page lists the same email with its recipients and delivery status. Each message is also written to `data\mail\*.eml`.
+6. **Respond.** On the incident page click **Acknowledge** and add a note. Reminders and escalation stop. Fill in **Root cause**, **Resolution** and **Fixed by**, then **Save review**.
+7. **Pause a monitor.** On **Monitors**, switch off the cluster-c monitor and give a reason. Its open incident is closed, and a CLOSED email goes to the people who were told about it.
+8. **Recover.** Set the mock back to `healthy`. After 2 consecutive successes, the remaining incident resolves and one recovery email is captured.
+9. **Change the schedule.** On **Monitors**, click a monitor's interval (for example `15s`) and choose `1m`. The new interval applies immediately. **Use importance default** removes the override.
+10. **Report.** Open **Reports** and choose a period. The incident register shows who acknowledged, who resolved and who fixed each incident, with the root cause. Use **CSV** to download.
+
+**Reset all** on Demo controls sets every mock back to healthy. To start again with an empty database and the sample configuration, stop the service and delete the `data` folder:
+
+```powershell
+Remove-Item -Recurse -Force .\data
+```
+
+## Options
+
+Create a `.env` file in the repository folder; it is ignored by git. `.env.example` lists the options. Common ones:
+
+| Setting | Default | Purpose |
+|---|---|---|
+| `PULSE_PORT` | 3626 | Dashboard and API port |
+| `PULSE_MOCK_PORT` | 3627 | Mock API port. If you change it, change the URLs in `backend/mock/local.env` too |
+| `PULSE_EMBEDDED_DB_DIR` | data/pgdata | Folder of the embedded PostgreSQL database |
+| `POSTGRES_HOSTNAME` (with `POSTGRES_DATABASE`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_SCHEMA`) | not set | Use a PostgreSQL server instead of the embedded database |
+| `PULSE_LOCAL_ROLE` | admin | reader, editor or admin |
+| `PULSE_DEMO_CONTROLS` | true | Hides the Demo page when set to `false` |
+| `PULSE_LOG_LEVEL` | info | `debug`, `info`, `warn` or `error` |
+
+Variables set in the process environment override `.env`. `.env` in turn overrides `backend/mock/local.env`.
+
+## Other commands
+
+```powershell
+npm test
+```
+
+```powershell
+npm run validate
+```
+
+```powershell
+```
+
+`npm run validate` checks a catalog file without sending any request. With no arguments it uses the local sample. Use it on a YAML file before importing it.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `EADDRINUSE` on 3626 or 3627 | Another program is using the port. Set `PULSE_PORT` or `PULSE_MOCK_PORT` in `.env`, or stop the other program: `Get-NetTCPConnection -LocalPort 3626` shows its process id |
+| Start fails with a database error after a crash | Stop every running copy, then start again. If it still fails, rename `data\pgdata` and start with a fresh database (the old folder keeps the history) |
+| Configuration edits in `catalog.yaml` have no effect | Expected: the database owns the configuration. Import the file under **Settings → Import and export**, or delete `data` to reseed |
+| Blank page after an upgrade | Hard-refresh the browser with `Ctrl+F5` |
+| `npm ci` fails behind a corporate proxy | Set `npm config set proxy` and `https-proxy`, or point to the internal registry with `npm config set registry <url>` |
+| Windows Firewall prompt | Not expected: local mode binds to `127.0.0.1` only. You can decline it |
+
+/test/database.test.ts
 import { describe, expect, it } from 'vitest';
-import { initialCatalog } from '../backend/config/bootstrap.js';
-import YAML from 'yaml';
-import { readFileSync } from 'node:fs';
-import { loadRuntimeCatalog, resolveCatalog, validateCatalog } from '../backend/config/catalog.js';
-import { buildEnv, loadSettings, SettingsError } from '../backend/config/settings.js';
-import { sampleCatalogDef } from './helpers.js';
+import { databaseUrl, loadSettings, type DatabaseSettings } from '../backend/config/settings.js';
+import { openEmbeddedPostgres } from '../backend/db/db.js';
+import { migrate } from '../backend/db/migrations.js';
+import { resolveTls, verifyMode } from '../backend/db/pgSsl.js';
+import { bodyFor, type IncidentView } from '../backend/notify/templates.js';
 
-const base = () => YAML.parse(readFileSync('backend/mock/catalog.yaml', 'utf8'));
-const ref = () => base().checks[0];
-const errorsOf = (def: unknown) => validateCatalog(def).issues.filter((i) => i.severity === 'error');
+const prod = {
+  PULSE_MODE: 'production', PULSE_ENVIRONMENT: 'prod', PULSE_AUTH_MODE: 'ldap',
+  PULSE_LDAP_URL: 'ldaps://dc.example', PULSE_LDAP_BASE_DN: 'DC=corp', PULSE_LDAP_DOMAIN_SUFFIX: 'corp.example',
+  PULSE_ADMINS: 'opslead', NOTIFICATION_MAIL_URL: 'https://mail.example',
+};
+const db = (over: Partial<DatabaseSettings> = {}): DatabaseSettings => ({ sslMode: '', sslCheckIdentity: true, sslVerify: 'auto', ...over });
 
-describe('catalog validation (no network)', () => {
-  it.each(['uat', 'prod', 'cob'])('accepts an empty inventory for %s with no catalog file', environment => {
-    const seed = initialCatalog(loadSettings({ PULSE_MODE: 'production', PULSE_AUTH_MODE: 'proxy', PULSE_PROXY_SECRET: 'test', PULSE_DB_URL: 'postgres://db', PULSE_PUBLIC_URL: 'https://pulse', PULSE_ROLE_ADMIN_GROUPS: 'admins', PULSE_ENVIRONMENT: environment }));
-    expect(validateCatalog(seed).catalog).toMatchObject({ environment, checks: [], network: { allowedHosts: [] } });
+describe('PostgreSQL settings from POSTGRES_* names', () => {
+  it('builds the connection address without the password', () => {
+    expect(databaseUrl({ POSTGRES_HOSTNAME: 'db.corp', POSTGRES_PORT: '1524', POSTGRES_DATABASE: 'orion_dev', POSTGRES_USER: 'app_user', POSTGRES_PASSWORD: 'never-in-url' }))
+      .toBe('postgres://app_user@db.corp:1524/orion_dev');
+    expect(databaseUrl({ PULSE_DB_URL: 'postgres://x/y', POSTGRES_HOSTNAME: 'ignored' })).toBe('postgres://x/y');
+    expect(databaseUrl({})).toBeUndefined();
   });
 
-  it('accepts the local demo catalog and resolves only loopback URLs', () => {
-    const env = buildEnv({}, ['backend/mock/local.env']);
-    const rc = loadRuntimeCatalog('backend/mock/catalog.yaml', undefined, env, 'local');
-    const runnable = rc.checks.filter((c) => c.enabled);
-    expect(runnable.every((c) => !c.configError && new URL(c.url!).hostname === '127.0.0.1')).toBe(true);
-  });
-
-  it('rejects duplicate ids and duplicate identities', () => {
-    const d = base();
-    d.checks.push({ ...ref() });
-    const errs = errorsOf(d);
-    expect(errs.some((e) => e.message.includes('duplicate check id'))).toBe(true);
-    const d2 = base();
-    d2.checks.push({ ...ref(), id: 'reference-lookup-copy' });
-    expect(errorsOf(d2).some((e) => e.message.includes('duplicate identity'))).toBe(true);
-  });
-
-  it('allows the same operation on another cluster or the same host for different operations', () => {
-    const d = base();
-    d.checks.push({ ...ref(), id: 'reference-lookup.cluster-b', cluster: 'cluster-b' });
-    expect(errorsOf(d)).toEqual([]);
-  });
-
-  it.each([
-    ['GraphQL mutation', { request: { ...ref().request, query: 'mutation Do { approve(id: "1") { ok } }' } }, 'mutation operations are not allowed'],
-    ['GraphQL subscription', { request: { ...ref().request, query: 'subscription S { events { id } }' } }, 'subscription operations are not allowed'],
-    ['anonymous GraphQL query', { request: { ...ref().request, query: '{ applicationDetails { id } }' } }, 'must be named'],
-    ['REST POST without review', { request: { type: 'rest', method: 'POST', body: { a: 1 } } }, 'explicit review record'],
-    ['literal credential header', { request: { ...ref().request, headers: { Authorization: 'Bearer abc' } } }, 'credentials must come from an authProfile'],
-    ['unknown notify group', { notifyGroup: 'nobody' }, 'unknown contact point'],
-    ['unknown auth profile', { auth: 'missing' }, 'unknown auth profile'],
-    ['interval too short', { schedule: { interval: '1s' } }, 'interval must be between'],
-    ['timeout not shorter than interval', { schedule: { interval: '5s' }, timeoutMs: 5000 }, 'must be shorter than the interval'],
-    ['latency budget above timeout', { latencyBudgetMs: 9000 }, 'latency budget cannot exceed'],
-    ['enabled without importance', { importance: 'unassigned' }, 'enabled checks need an importance'],
-    ['disabled without reason', { enabled: false }, 'disabled checks must state why'],
-    ['bad duration', { schedule: { interval: 'soon' } }, 'use a duration'],
-  ])('rejects %s', (_name, patch, msg) => {
-    const d = base();
-    d.checks[0] = { ...ref(), ...patch };
-    const errs = errorsOf(d);
-    expect(errs.map((e) => e.message).join('\n')).toContain(msg);
-    expect(errs[0].path).toMatch(/^checks\[reference-lookup\]/);
-  });
-
-  it('never falls back when a URL variable is missing, and keeps secrets out of messages', () => {
-    const v = validateCatalog(base());
-    const rc = resolveCatalog(v.catalog!, { DRIFT_API: '', REFERENCE_CLIENT_ID: 'super-secret-value-123' }, 'production');
-    const c = rc.byId.get('reference-lookup')!;
-    expect(c.configError).toContain('DRIFT_API is not set');
-    expect(c.url).toBeUndefined();
-    expect(JSON.stringify(rc.issues)).not.toContain('super-secret-value-123');
-  });
-
-  it('refuses unapproved hosts, plain HTTP and embedded credentials in production', () => {
-    const v = validateCatalog(base());
-    const rc = resolveCatalog(v.catalog!, { DRIFT_API: 'http://api.reference.example.com/graphql', CHG_SNOW_API: 'https://evil.example.net/api', PROJECT_OPENSERVICE_URL: 'https://u:p@x.apps.uat.example.internal' }, 'production');
-    expect(rc.byId.get('reference-lookup')!.configError).toContain('plain HTTP');
-    expect(rc.byId.get('change-validation-lookup')!.configError).toContain('not in network.allowedHosts');
-    expect(rc.byId.get('openservice-availability')!.configError).toContain('credentials');
-  });
-
-  it('local mode refuses any non-loopback target even if configured', () => {
-    const v = validateCatalog(sampleCatalogDef());
-    const rc = resolveCatalog(v.catalog!, { DRIFT_API: 'https://api.reference.example.com/graphql' }, 'local');
-    expect(rc.byId.get('reference-lookup')!.configError).toContain('only contacts loopback');
-  });
-
-  it('preserves inventory tags without assigning a priority', () => {
-    const v = validateCatalog(base());
-    const pub = v.catalog!.checks.find((c) => c.id === 'approval-message-publisher')!;
-    expect(pub.tags).toEqual(['Required']);
-    expect(pub.importance).toBe('unassigned');
-    expect(pub.enabled).toBe(false);
-  });
-
-  it('reports overlay references to unknown checks', () => {
-    expect(() => loadRuntimeCatalog('backend/mock/catalog.yaml', 'test/fixtures/bad-overlay.yaml', {}, 'production')).toThrow(/overlay refers to a check id/);
-  });
-});
-
-describe('settings', () => {
-  it('fails closed in production without authentication', () => {
-    expect(() => loadSettings({ PULSE_MODE: 'production', PULSE_DB_URL: 'postgres://x', PULSE_PUBLIC_URL: 'https://p' })).toThrow(SettingsError);
-    expect(() => loadSettings({ PULSE_MODE: 'production', PULSE_AUTH_MODE: 'local', PULSE_DB_URL: 'postgres://x', PULSE_PUBLIC_URL: 'https://p' })).toThrow(/proxy or oidc/);
-    expect(() => loadSettings({ PULSE_MODE: 'production', PULSE_AUTH_MODE: 'proxy', PULSE_DB_URL: 'postgres://x', PULSE_PUBLIC_URL: 'https://p', PULSE_ROLE_VIEWER_GROUPS: 'v' })).toThrow(/PULSE_PROXY_SECRET/);
-    expect(() => loadSettings({ NODE_ENV: 'production' })).toThrow(SettingsError);
-  });
-  it('requires PostgreSQL and a real transport in production', () => {
-    const ok = { PULSE_MODE: 'production', PULSE_AUTH_MODE: 'proxy', PULSE_PROXY_SECRET: 's', PULSE_ROLE_VIEWER_GROUPS: 'v', PULSE_PUBLIC_URL: 'https://p' };
-    expect(() => loadSettings(ok)).toThrow(/PULSE_DB_URL/);
-    expect(() => loadSettings({ ...ok, PULSE_DB_URL: 'postgres://x', PULSE_MAIL_TRANSPORTS: 'capture' })).toThrow(/local demo only/);
-    expect(loadSettings({ ...ok, PULSE_DB_URL: 'postgres://x' }).demoControls).toBe(false);
-  });
-});
-
-describe('workstation and directory sign-in', () => {
-  it('uses loopback only and supports testing each role without LDAP', () => {
-    const env = buildEnv({ PULSE_MODE: 'local' }, ['backend/mock/local.env']);
-    expect(loadSettings(env).auth.mode).toBe('local');
-    for (const [name, role] of Object.entries({ reader: 'viewer', editor: 'operator', admin: 'admin' })) {
-      expect(loadSettings({ ...env, PULSE_LOCAL_ROLE: name }).auth.localRole).toBe(role);
-    }
-    expect(() => loadSettings({ ...env, PULSE_HOST: '0.0.0.0' })).toThrow(/loopback/);
-    expect(() => loadSettings({ ...env, PULSE_AUTH_MODE: 'ldap' })).toThrow(/PULSE_LDAP_URL/);
-  });
-
-  it('reads directory settings from PULSE_ names only', () => {
-    const base = {
-      PULSE_MODE: 'production', PULSE_ENVIRONMENT: 'prod', DATABASE_URL: 'postgres://db/pulse',
-      PULSE_PUBLIC_URL: 'https://pulse', NOTIFICATION_MAIL_URL: 'https://mail.example',
-    };
+  it('starts in production with POSTGRES_* settings and no public URL', () => {
     const s = loadSettings({
-      ...base, PULSE_LDAP_URL: 'ldaps://dc.example', PULSE_LDAP_BASE_DN: 'DC=corp',
-      PULSE_LDAP_DOMAIN_SUFFIX: 'example', PULSE_ADMINS: 'opslead', PULSE_ROLE_OPERATOR_GROUPS: 'on-call',
+      ...prod, POSTGRES_HOSTNAME: 'db.corp', POSTGRES_PORT: '1524', POSTGRES_DATABASE: 'orion_dev', POSTGRES_USER: 'app_user',
+      POSTGRES_SCHEMA: 'orion_pulse', DATABASE_SSL: 'no-verify', POSTGRES_SSL_CHECK_IDENTITY: 'false', POSTGRES_SSL_VERIFY: 'false',
     });
-    expect(s.auth.mode).toBe('ldap');
-    expect(s.auth.ldap.defaultRole).toBe('viewer');
-    expect(s.auth.operatorGroups).toEqual(['on-call']);
-    expect(s.mail.transports).toEqual(['api']);
-    // Names from other applications are ignored, so production refuses to start without PULSE_ ones.
-    expect(() => loadSettings({ ...base, VTM_AUTH_MODE: 'ldap', VTM_LDAP_URL: 'ldaps://dc.example', VTM_ADMINS: 'opslead' })).toThrow(/PULSE_AUTH_MODE/);
+    expect(s.dbUrl).toBe('postgres://app_user@db.corp:1524/orion_dev');
+    expect(s.database).toMatchObject({ schema: 'orion_pulse', sslMode: 'no-verify', sslCheckIdentity: false, sslVerify: 'false' });
+    expect(s.publicUrl).toBe('');
+    expect(() => loadSettings(prod)).toThrow(/POSTGRES_HOSTNAME/);
+    expect(() => loadSettings({ ...prod, POSTGRES_HOSTNAME: 'db', POSTGRES_SCHEMA: 'bad-name;drop' })).toThrow(/POSTGRES_SCHEMA/);
+  });
+
+  it('chooses TLS options the same way as the other internal applications', async () => {
+    const never = async () => { throw new Error('should not probe'); };
+    expect(verifyMode('strict')).toBe('true');
+    expect(verifyMode('off')).toBe('false');
+    expect(verifyMode(undefined)).toBe('auto');
+    expect((await resolveTls(db(), undefined, never)).ssl).toBeUndefined();
+    const nv = await resolveTls(db({ sslMode: 'no-verify' }), undefined, never);
+    expect(nv).toMatchObject({ verified: false, reason: 'DATABASE_SSL=no-verify', ssl: { rejectUnauthorized: false } });
+    expect((await resolveTls(db({ sslMode: 'require', sslVerify: 'true' }), undefined, never)).ssl?.rejectUnauthorized).toBe(true);
+    // auto: an untrusted certificate falls back to TLS without checks, other errors keep verification on.
+    const untrusted = await resolveTls(db({ sslMode: 'require' }), undefined, async () => { throw Object.assign(new Error('self-signed certificate in certificate chain'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' }); });
+    expect(untrusted).toMatchObject({ verified: false, ssl: { rejectUnauthorized: false } });
+    const refused = await resolveTls(db({ sslMode: 'require' }), undefined, async () => { throw new Error('connect ECONNREFUSED'); });
+    expect(refused).toMatchObject({ verified: true, ssl: { rejectUnauthorized: true } });
+    const noIdentity = await resolveTls(db({ sslMode: 'require', sslVerify: 'true', sslCheckIdentity: false }), undefined, never);
+    expect(typeof noIdentity.ssl?.checkServerIdentity).toBe('function');
+  });
+
+  it('refuses a schema that holds another application\'s tables', async () => {
+    const foreign = await openEmbeddedPostgres();
+    await foreign.exec('CREATE TABLE vtm_files (id TEXT PRIMARY KEY)');
+    await expect(migrate(foreign)).rejects.toThrow(/another application.*vtm_files.*POSTGRES_SCHEMA/s);
+    await foreign.close();
+
+    const own = await openEmbeddedPostgres();
+    expect((await migrate(own)).length).toBeGreaterThan(0);
+    expect(await migrate(own)).toEqual([]); // a schema Pulse created is accepted on every later start
+    await own.close();
+  });
+
+  it('alert emails leave out the dashboard link when no public URL is set', () => {
+    const inc = {
+      id: 'INC-1', kind: 'down', state: 'open', importance: 'high', environment: 'prod', cluster: 'c', service: 'S', operation: 'O',
+      first_failure_at: 0, opened_at: 0, last_failure_at: 0, last_success_before: null, resolved_at: null, acknowledged_at: null,
+      acknowledged_by: null, reason_code: null, reason_class: null, detail: null, expected: null, observed: null, failed_checks: 2,
+    } as IncidentView;
+    expect(bodyFor('open', inc, undefined, { now: 0, publicUrl: '', groups: [], owner: 't' })).not.toMatch(/Dashboard:/);
+    expect(bodyFor('open', inc, undefined, { now: 0, publicUrl: 'https://pulse', groups: [], owner: 't' })).toMatch(/Dashboard:\s+https:\/\/pulse\/#\/incidents\/INC-1/);
   });
 });
 
