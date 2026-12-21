@@ -123,16 +123,20 @@ describe('workstation and directory sign-in', () => {
     expect(() => loadSettings({ ...env, PULSE_AUTH_MODE: 'ldap' })).toThrow(/PULSE_LDAP_URL/);
   });
 
-  it('accepts the existing directory and notification variable names', () => {
-    const s = loadSettings({
+  it('reads directory settings from PULSE_ names only', () => {
+    const base = {
       PULSE_MODE: 'production', PULSE_ENVIRONMENT: 'prod', DATABASE_URL: 'postgres://db/pulse',
-      PULSE_PUBLIC_URL: 'https://pulse', VTM_AUTH_MODE: 'ldap', VTM_LDAP_URL: 'ldaps://dc.example',
-      VTM_LDAP_BASE_DN: 'DC=corp', VTM_LDAP_DOMAIN_SUFFIX: 'example', VTM_ADMINS: 'opslead',
-      VTM_SSO_EDITOR_GROUPS: 'on-call', NOTIFICATION_MAIL_URL: 'https://mail.example',
+      PULSE_PUBLIC_URL: 'https://pulse', NOTIFICATION_MAIL_URL: 'https://mail.example',
+    };
+    const s = loadSettings({
+      ...base, PULSE_LDAP_URL: 'ldaps://dc.example', PULSE_LDAP_BASE_DN: 'DC=corp',
+      PULSE_LDAP_DOMAIN_SUFFIX: 'example', PULSE_ADMINS: 'opslead', PULSE_ROLE_OPERATOR_GROUPS: 'on-call',
     });
     expect(s.auth.mode).toBe('ldap');
     expect(s.auth.ldap.defaultRole).toBe('viewer');
     expect(s.auth.operatorGroups).toEqual(['on-call']);
     expect(s.mail.transports).toEqual(['api']);
+    // Names from other applications are ignored, so production refuses to start without PULSE_ ones.
+    expect(() => loadSettings({ ...base, VTM_AUTH_MODE: 'ldap', VTM_LDAP_URL: 'ldaps://dc.example', VTM_ADMINS: 'opslead' })).toThrow(/PULSE_AUTH_MODE/);
   });
 });

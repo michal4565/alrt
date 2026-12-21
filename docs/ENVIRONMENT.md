@@ -62,9 +62,9 @@ readinessProbe:
 
 Point the public Service at the named http port and use HTTPS with redirect on the Route. Keep ops internal. The runtime supports an arbitrary non-root UID and read-only root filesystem.
 
-### Existing directory and mail configuration
+### Directory access and roles
 
-Pulse accepts `VTM_LDAP_URL`, `VTM_LDAP_BASE_DN`, `VTM_LDAP_DOMAIN_SUFFIX`, `VTM_LDAP_SERVICE_DN`, `VTM_LDAP_SERVICE_PASSWORD`, `VTM_ADMINS` (or `INITIAL_SUPER_ADMIN_SOEID`), `VTM_SSO_ADMIN_GROUPS`, `VTM_SSO_EDITOR_GROUPS` and `VTM_SSO_READER_GROUPS`. Explicit Pulse names take precedence. New LDAP users get Reader access by default. Set `PULSE_LDAP_DEFAULT_ROLE=none` to require a mapping. Editors manage monitors, checks and incidents. Administrators also manage users, credentials, policies and mail delivery. Use Settings to review access and verify the mail configuration. A mail test sends a real email with a live transport.
+Directory settings use only `PULSE_` names: `PULSE_LDAP_URL`, `PULSE_LDAP_BASE_DN`, `PULSE_LDAP_DOMAIN_SUFFIX`, `PULSE_LDAP_SERVICE_DN`, `PULSE_LDAP_SERVICE_PASSWORD`, `PULSE_ADMINS` and the `PULSE_ROLE_*_GROUPS` settings. New LDAP users get Reader access by default. Set `PULSE_LDAP_DEFAULT_ROLE=none` to require a mapping. Editors manage monitors, checks and incidents. Administrators also manage users, credentials, policies and mail delivery. Use Settings to review access and verify the mail configuration. A mail test sends a real email with a live transport.
 
 For optional file-based initialization, set `PULSE_CATALOG` to the path of your own catalog, optionally with `PULSE_CATALOG_OVERLAY`. See [the template](catalog.template.yaml). Without an environment label or explicit catalog, production looks for `/etc/orion-pulse/catalog.yaml`. The local sample under `backend/mock` is for testing only.
 
