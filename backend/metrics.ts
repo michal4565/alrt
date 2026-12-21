@@ -1,4 +1,4 @@
-import client from 'prom-client';
+import client from '@prometheus-io/client';
 
 /** Prometheus metrics. Labels are bounded (check ids come from the catalog, never from requests). */
 export function createMetrics() {
